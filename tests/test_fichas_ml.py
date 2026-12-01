@@ -323,3 +323,31 @@ def test_calculadora_de_precio_en_la_vista_previa(monkeypatch, hoja, errores_log
     assert fichas.DATO_PRECIO not in fichas.leer_todas().get("CALC1", {})
     from modules.servidor.models import ProductoML
     assert ProductoML.objects.get(pk=p.pk).precio_ml == 5290
+
+
+ATRIBUTOS_FORMATO = [
+    {"id": "SALE_FORMAT", "name": "Formato de venta", "value_type": "list", "tags": {"required": True},
+     "values": [{"id": "1359391", "name": "Unidad"}, {"id": "1359392", "name": "Pack"}]},
+    {"id": "UNITS_PER_PACK", "name": "Cantidad de almohadones", "value_type": "number",
+     "tags": {"unit_yield": True, "conditional_required": True}},
+]
+
+
+@pytest.mark.parametrize("valores,esperado,falta", [
+    ({"Formato de venta": "Unidad"}, "1", False),                                  # Unidad → 1 solo
+    ({"Formato de venta": "Pack"}, None, True),                                    # Pack → hay que decir cuántas
+    ({"Formato de venta": "Pack", "CANTIDAD DE ENVASES": "3"}, "3", False),       # columna con el nombre del error de ML
+])
+def test_cantidad_por_envase_segun_formato(valores, esperado, falta):
+    from types import SimpleNamespace
+    from modules.mercadolibre import publicador
+
+    p = SimpleNamespace(marca="GENERICA", ref_interna="ESP0064", barcode="", titulo="Algodón", categoria_id="MLC1642",
+                        precio_ml=5290, stock=5, peso_gr=1000, medidas_paquete="28x28x28",
+                        atributos_ml=json.dumps(valores))
+    item, faltantes, avisos = publicador.armar_item(p, [], ATRIBUTOS_FORMATO, {"stock_reserva": 0,
+                                                                              "tipo_publicacion": "gold_special"})
+    unidades = next((a["value_name"] for a in item["attributes"] if a["id"] == "UNITS_PER_PACK"), None)
+    assert unidades == esperado
+    assert ("Cantidad de almohadones" in faltantes) == falta
+    assert not any("CANTIDAD DE ENVASES" in a for a in avisos)

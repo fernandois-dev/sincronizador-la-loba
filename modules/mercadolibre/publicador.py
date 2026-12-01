@@ -108,6 +108,14 @@ def normalizar_nombre(texto: str) -> str:
     return " ".join(t.replace("_", " ").upper().split())
 
 
+# Otros nombres con que ML (o la planilla) llama a un dato. UNITS_PER_PACK cambia de nombre
+# según la categoría ("Cantidad de almohadones" en Cojines) pero ML lo pide como
+# "Cantidad de envases" en sus errores.
+ALIAS_DATOS = {
+    "UNITS_PER_PACK": ("Cantidad de envases", "Unidades por envase", "Unidades por pack", "Unidades por paquete"),
+}
+
+
 def atributos_desde_planilla(valores: dict, atributos_cat: list[dict]) -> tuple[list[dict], list[str]]:
     """
     Traduce las columnas "<DATO> ML" de la planilla (p. ej. FORMA ML = Rectangular, LARGO ML = 190)
@@ -119,6 +127,8 @@ def atributos_desde_planilla(valores: dict, atributos_cat: list[dict]) -> tuple[
     for a in atributos_cat:
         por_nombre.setdefault(normalizar_nombre(a.get("name")), a)
         por_nombre.setdefault(normalizar_nombre(a["id"]), a)
+        for alias in ALIAS_DATOS.get(a["id"], ()):
+            por_nombre.setdefault(normalizar_nombre(alias), a)
     atributos, avisos = [], []
     for columna, valor in (valores or {}).items():
         valor = str(valor).strip()
@@ -212,6 +222,17 @@ def armar_item(p, picture_ids: list[str], atributos_cat: list[dict], cfg: dict,
     puestos = {a["id"] for a in atributos}
     faltantes = [a.get("name", a["id"]) for a in atributos_cat
                  if _requerido(a) and a["id"] not in puestos and a["id"] not in ("GTIN", "EMPTY_GTIN_REASON")]
+
+    # Formato de venta → cantidad por envase (UNITS_PER_PACK, obligatorio condicional): ML la exige
+    # aunque el formato sea "Unidad". Con "Unidad" es 1; con "Pack" hay que indicarla.
+    if "UNITS_PER_PACK" in por_id and "UNITS_PER_PACK" not in puestos and "SALE_FORMAT" in puestos:
+        formato = next(a for a in atributos if a["id"] == "SALE_FORMAT")
+        opciones = {o.get("id"): o.get("name") for o in por_id.get("SALE_FORMAT", {}).get("values") or []}
+        nombre = formato.get("value_name") or opciones.get(formato.get("value_id"), "")
+        if normalizar_nombre(nombre) == "UNIDAD":
+            atributos.append({"id": "UNITS_PER_PACK", "value_name": "1"})
+        else:
+            faltantes.append(por_id["UNITS_PER_PACK"].get("name", "UNITS_PER_PACK"))
 
     cantidad = max((p.stock or 0) - cfg["stock_reserva"], 0)
     item = {
