@@ -539,27 +539,12 @@ def publicar(p, ml: MercadoLibreClient | None = None) -> dict:
     return res
 
 
-def corregir_paquete(ml: MercadoLibreClient, item_id: str, medidas: str, peso: int) -> tuple[bool, str, int | None]:
-    """
-    Vuelve a poner en la publicación el paquete de la planilla (SELLER_PACKAGE_*). Mercado Libre
-    a veces deja otras medidas al publicar, pero acepta corregirlas después (probado el 01-12-2026
-    con el algodón MLC4739711980). Devuelve (quedó_bien, medidas, peso) según lo que responde ML.
-    """
-    largo, ancho, alto = medidas.split("x")
-    r = ml.put(f"/items/{item_id}", json={"attributes": [
-        {"id": "SELLER_PACKAGE_LENGTH", "value_name": f"{largo} cm"},
-        {"id": "SELLER_PACKAGE_WIDTH", "value_name": f"{ancho} cm"},
-        {"id": "SELLER_PACKAGE_HEIGHT", "value_name": f"{alto} cm"},
-        {"id": "SELLER_PACKAGE_WEIGHT", "value_name": f"{int(peso)} g"}]})
-    medidas_ml, peso_ml = paquete_de((r or {}).get("attributes"))
-    ok = _mismo_paquete(medidas, medidas_ml) and abs((peso_ml or 0) - int(peso)) <= 50
-    return ok, medidas_ml, peso_ml
-
-
 def _comparar_paquete(ml: MercadoLibreClient, p, enviado: dict, creado: dict, res: dict) -> None:
     """
-    Si Mercado Libre dejó otras medidas o peso del paquete que los enviados, los corrige con los
-    de la planilla y avisa; si no los acepta, avisa cuánto cuesta el envío con los de ML.
+    Si Mercado Libre dejó otras medidas o peso del paquete que los enviados, avisa cuánto cuesta
+    el envío con los suyos. No se corrigen: ML acepta el cambio por la API pero a los pocos
+    minutos vuelve a poner sus medidas (algodón MLC4739711980, 01-12-2026), así que cambiarlas
+    solo daría una falsa tranquilidad. Se discuten con Mercado Libre.
     """
     try:
         medidas_env, peso_env = paquete_de(enviado.get("attributes"))
@@ -571,21 +556,13 @@ def _comparar_paquete(ml: MercadoLibreClient, p, enviado: dict, creado: dict, re
             return
         logger.warning("ML cambió el paquete de %s: %s %s g → %s %s g", p.ref_interna,
                        medidas_env, peso_env, medidas_ml, peso_ml)
-        cambio = (f"Mercado Libre cambió el paquete a {medidas_ml.replace('x', ' × ')} cm y {_kg(peso_ml or 0)}")
-        try:
-            ok, medidas_fin, peso_fin = corregir_paquete(ml, creado.get("id"), medidas_env, peso_env)
-        except MercadoLibreError as e:
-            ok, medidas_fin, peso_fin = False, medidas_ml, peso_ml
-            logger.warning("ML no aceptó corregir el paquete de %s: %s", p.ref_interna, e)
-        if ok:
-            res["avisos"].append(f"{cambio}; se corrigió a {medidas_env.replace('x', ' × ')} cm y "
-                                 f"{_kg(peso_env)}, como en la planilla.")
-            return
-        aviso = f"{cambio} y no aceptó corregirlo."
-        if peso_fin and medidas_fin:
-            det = catalogo.envio_vendedor(ml, medidas_fin, peso_fin, p.precio_ml, config_ml()["tipo_publicacion"])
+        aviso = (f"Mercado Libre cambió el paquete: se enviaron {medidas_env.replace('x', ' × ')} cm y "
+                 f"{_kg(peso_env)}, y dejó {medidas_ml.replace('x', ' × ')} cm y {_kg(peso_ml or 0)}.")
+        if peso_ml:
+            det = catalogo.envio_vendedor(ml, medidas_ml, peso_ml, p.precio_ml, config_ml()["tipo_publicacion"])
             aviso += (f" Con eso el envío cuesta {_plata(det['costo'])} por venta "
-                      f"(el precio usó {_plata(p.envio or 0)}).")
+                      f"(el precio usó {_plata(p.envio or 0)}). Ajusta el precio con la calculadora "
+                      f"o pide a Mercado Libre que revise las medidas.")
         res["avisos"].append(aviso)
     except Exception:
         logger.warning("No se pudo revisar el paquete publicado de %s", p.ref_interna, exc_info=True)

@@ -163,32 +163,23 @@ def _attrs(medidas, peso):
             {"id": "SELLER_PACKAGE_WEIGHT", "value_name": f"{peso} g"}]
 
 
-@pytest.mark.parametrize("acepta", [True, False])
-def test_al_publicar_corrige_el_paquete_que_cambio_ml(monkeypatch, acepta):
+def test_al_publicar_avisa_si_ml_cambio_el_paquete(monkeypatch):
     """ML dejó 27×34×43 / 2.407 g en vez de 28×28×28 / 1.000 g (algodón, 01-12-2026)."""
     monkeypatch.setattr(publicador, "config_ml", lambda: {"tipo_publicacion": "gold_special"})
     TARIFAS[("27x34x43", 2407)] = (2271, 2842, 12400)
 
     class ML(MLFalso):
-        def put(self, ruta, json=None):
-            self.puesto = (ruta, json)
-            return {"attributes": json["attributes"] if acepta else _attrs("27x34x43", 2407)}
+        def put(self, *a, **k):
+            raise AssertionError("no debe cambiar la publicación")
 
     class P:
         ref_interna, precio_ml, envio = "ESP0064", 5290, 1330
 
-    ml, res = ML(), {"avisos": []}
-    enviado = {"attributes": _attrs("28x28x28", 1000)}
-    creado = {"id": "MLC4739711980", "attributes": _attrs("27x34x43", 2407)}
-    publicador._comparar_paquete(ml, P(), enviado, creado, res)
-
-    assert ml.puesto[0] == "/items/MLC4739711980"
-    assert {a["id"]: a["value_name"] for a in ml.puesto[1]["attributes"]}["SELLER_PACKAGE_WEIGHT"] == "1000 g"
+    res = {"avisos": []}
+    publicador._comparar_paquete(ML(), P(), {"attributes": _attrs("28x28x28", 1000)},
+                                 {"id": "MLC4739711980", "attributes": _attrs("27x34x43", 2407)}, res)
     (aviso,) = res["avisos"]
-    if acepta:
-        assert "se corrigió a 28 × 28 × 28 cm" in aviso
-    else:
-        assert "no aceptó corregirlo" in aviso and "$1.590" in aviso
+    assert "dejó 27 × 34 × 43 cm" in aviso and "$1.590" in aviso and "calculadora" in aviso
 
 
 def test_si_ml_respeta_el_paquete_no_se_toca(monkeypatch):
