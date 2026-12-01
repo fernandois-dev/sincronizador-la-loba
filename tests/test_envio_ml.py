@@ -5,6 +5,8 @@ $19.990 es una tarifa menor, pero no cero). Valores reales de la cuenta de La Lo
 """
 import math
 
+import pytest
+
 from modules.mercadolibre import catalogo, publicador
 
 # (medidas, peso_g) → tarifa sin descuento, según precio (tabla naranja/roja de ML Chile)
@@ -151,3 +153,50 @@ def test_cruzar_tramo_de_9990_no_deja_precio_de_mas():
     d = catalogo.precio_para_recibir(cache, 8500, "MLC1642", "28x28x28", 1000)
     # 8.500 + 1.330 = 9.830 → 9.890 (bajo 9.990, sigue en el tramo barato)
     assert d["precio"] == 9890 and d["envio"] == 1330
+
+
+def _attrs(medidas, peso):
+    l, a, h = medidas.split("x")
+    return [{"id": "SELLER_PACKAGE_LENGTH", "value_name": f"{l} cm"},
+            {"id": "SELLER_PACKAGE_WIDTH", "value_name": f"{a} cm"},
+            {"id": "SELLER_PACKAGE_HEIGHT", "value_name": f"{h} cm"},
+            {"id": "SELLER_PACKAGE_WEIGHT", "value_name": f"{peso} g"}]
+
+
+@pytest.mark.parametrize("acepta", [True, False])
+def test_al_publicar_corrige_el_paquete_que_cambio_ml(monkeypatch, acepta):
+    """ML dejó 27×34×43 / 2.407 g en vez de 28×28×28 / 1.000 g (algodón, 01-12-2026)."""
+    monkeypatch.setattr(publicador, "config_ml", lambda: {"tipo_publicacion": "gold_special"})
+    TARIFAS[("27x34x43", 2407)] = (2271, 2842, 12400)
+
+    class ML(MLFalso):
+        def put(self, ruta, json=None):
+            self.puesto = (ruta, json)
+            return {"attributes": json["attributes"] if acepta else _attrs("27x34x43", 2407)}
+
+    class P:
+        ref_interna, precio_ml, envio = "ESP0064", 5290, 1330
+
+    ml, res = ML(), {"avisos": []}
+    enviado = {"attributes": _attrs("28x28x28", 1000)}
+    creado = {"id": "MLC4739711980", "attributes": _attrs("27x34x43", 2407)}
+    publicador._comparar_paquete(ml, P(), enviado, creado, res)
+
+    assert ml.puesto[0] == "/items/MLC4739711980"
+    assert {a["id"]: a["value_name"] for a in ml.puesto[1]["attributes"]}["SELLER_PACKAGE_WEIGHT"] == "1000 g"
+    (aviso,) = res["avisos"]
+    if acepta:
+        assert "se corrigió a 28 × 28 × 28 cm" in aviso
+    else:
+        assert "no aceptó corregirlo" in aviso and "$1.590" in aviso
+
+
+def test_si_ml_respeta_el_paquete_no_se_toca(monkeypatch):
+    class ML(MLFalso):
+        def put(self, *a, **k):
+            raise AssertionError("no debía corregir")
+
+    res = {"avisos": []}
+    publicador._comparar_paquete(ML(), object(), {"attributes": _attrs("28x28x28", 1000)},
+                                 {"id": "X", "attributes": _attrs("28x28x28", 1000)}, res)
+    assert res["avisos"] == []
