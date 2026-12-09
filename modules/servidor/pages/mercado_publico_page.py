@@ -87,11 +87,11 @@ class MercadoPublicoPage(GenericPage):
     # ── botones y acciones ──
     def build_custom_buttons(self):
         self.switch_todas = ft.Switch(
-            value=self.ver_todas,
+            label="Solo activas",
+            value=not self.ver_todas,
             on_change=lambda e: self.toggle_todas(),
             label_position=ft.LabelPosition.LEFT,
-            thumb_icon=ft.Icons.HISTORY,
-            tooltip="Mostrar también las cerradas y las descartadas",
+            tooltip="Encendido: oculta las que ya cerraron y las descartadas",
         )
         return [
             boton_cargar_datos(lambda e: self.revisar_ahora(), text="Revisar ahora",
