@@ -57,7 +57,7 @@ class DialogoPresupuesto(ft.AlertDialog):
         self.title = ft.Text(f"Presupuesto · {oportunidad.codigo} · {oportunidad.nombre}"[:110], size=16)
         self.txt_totales = ft.Column(spacing=2, horizontal_alignment=ft.CrossAxisAlignment.END)
         self.estado = ft.Row([], spacing=8, visible=False)
-        self.txt_margen = ft.TextField(value=str(presupuesto.get("margen", pres.MARGEN_POR_DEFECTO)), width=70,
+        self.txt_margen = ft.TextField(value=str(presupuesto.get("margen", pres.MARGEN_POR_DEFECTO)), width=100,
                                        dense=True, text_size=12, suffix="%", label="Margen")
         self._filas: dict[int, dict] = {}
         self.content = self._contenido()
@@ -132,7 +132,8 @@ class DialogoPresupuesto(ft.AlertDialog):
             ft.Container(ft.Text(_TEXTO_CONFIANZA.get(confianza, confianza), size=11, color=ft.Colors.WHITE),
                          bgcolor=_COLOR_CONFIANZA.get(confianza, ft.Colors.GREY), border_radius=8,
                          padding=ft.Padding.symmetric(horizontal=6, vertical=1)),
-            ft.Text(("IA: " if linea.get("origen") == "ia" else "") + (linea.get("nota") or ""), size=11,
+            ft.Text(("IA: " if linea.get("origen") == "ia" and linea.get("nota") else "") + (linea.get("nota") or ""),
+                    size=11,
                     italic=True, selectable=True, expand=True),
         ], spacing=6)
         referencias = ft.Row([], spacing=4, wrap=True)
@@ -187,7 +188,8 @@ class DialogoPresupuesto(ft.AlertDialog):
                 texto = (f"· Mercado por {_UNIDAD_TEXTO.get(r['unidad'], r['unidad'] or 'unidad')}: "
                          f"mín {_pesos(r['min'])} · mediana {_pesos(r['mediana'])} · máx {_pesos(r['max'])} "
                          f"({r['n']} oferta{'s' if r['n'] != 1 else ''} en {r['compras']} compra"
-                         f"{'s' if r['compras'] != 1 else ''})")
+                         f"{'s' if r['compras'] != 1 else ''}"
+                         + (f", {mercado['donde']}" if mercado.get("donde") else "") + ")")
                 if r.get("ganadora"):
                     texto += f" · ganadora {_pesos(r['ganadora'])}"
                 controles.append(ft.Text(texto, size=11, color=ft.Colors.INDIGO_700, weight=ft.FontWeight.BOLD))

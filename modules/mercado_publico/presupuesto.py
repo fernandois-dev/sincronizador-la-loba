@@ -291,8 +291,8 @@ _GENERICAS = {"para", "con", "sin", "tipo", "marca", "similar", "unidad", "unida
               "solicita", "requiere", "segun", "otros", "varios"}
 
 _UNIDADES = {
-    "litro": ("litro", "litros", "lt", "lts", "l", "lit"),
-    "galon": ("galon", "galones", "gl", "gal"),
+    "litro": ("litro", "litros", "lt", "lts", "ltr", "ltrs", "l", "lit"),
+    "galon": ("galon", "galones", "gl", "gal", "gln"),
     "unidad": ("unidad", "unidades", "un", "u", "c/u", "unid", "und"),
     "kilo": ("kilo", "kilos", "kg", "kilogramo", "kilogramos"),
     "metro": ("metro", "metros", "mt", "mts", "m"),
@@ -314,10 +314,22 @@ def bruto(precio_neto: float, con_iva: bool) -> int:
     return int(round(precio_neto * (1 + IVA) if con_iva else precio_neto))
 
 
+def singular(palabra: str) -> str:
+    """'diluyentes' -> 'diluyente', 'galones' -> 'galon', 'pinturas' -> 'pintura'."""
+    if len(palabra) > 5 and palabra.endswith("es") and palabra[-3] in "lnrdzj":
+        return palabra[:-2]
+    return palabra[:-1] if len(palabra) > 4 and palabra.endswith("s") else palabra
+
+
 def palabras_clave(texto: str, maximo: int = 2) -> list[str]:
-    """'Diluyente para pintura sintética 1 litro' -> ['diluyente', 'pintura']."""
+    """'Diluyentes para pinturas sintéticas 1 litro' -> ['diluyente', 'pintura'] (en singular:
+    así "diluyente" también calza con "diluyentes")."""
     from .filtros import normalizar
-    palabras = [p for p in re.findall(r"[a-z]+", normalizar(texto)) if len(p) >= 4 and p not in _GENERICAS]
+    palabras = []
+    for p in re.findall(r"[a-z]+", normalizar(texto)):
+        p = singular(p)
+        if len(p) >= 4 and p not in _GENERICAS and p not in palabras:
+            palabras.append(p)
     return palabras[:maximo]
 
 
@@ -425,54 +437,91 @@ def resumen_mercado(ofertas: list[dict], unidad: str) -> dict:
             "otras_unidades": len(ofertas) - len(mismas)}
 
 
-def buscar_mercado(linea: dict, cliente, dias: int = DIAS_MERCADO, progreso=None) -> dict:
-    """Busca Compras Ágiles con proveedor seleccionado de los últimos `dias` que pidan algo parecido."""
-    from .cliente import hace
+# Ventanas de búsqueda, de la más liviana a la más amplia: la API beta de Compra Ágil corta
+# con 504 ("Endpoint request timed out") las consultas pesadas (visto el 9-dic-2026 con 180 días
+# en todo Chile). Se prueba en orden y se para en la primera que trae ofertas comparables.
+VENTANAS_MERCADO = ((60, True), (120, True), (60, False), (180, False))   # (días, solo la región)
+
+
+def buscar_mercado(linea: dict, cliente, regiones: tuple[int, ...] = (), progreso=None,
+                   ventanas=VENTANAS_MERCADO) -> dict:
+    """Ofertas de otros en Compras Ágiles con proveedor seleccionado que pidieron algo parecido."""
+    from .cliente import ErrorMP, hace
     claves = palabras_clave(linea["pedido"])
+    vacio = {"consulta": "", "ofertas": [], "resumen": {"n": 0}, "fecha": datetime.now().isoformat(timespec="minutes")}
     if not claves:
-        return {"consulta": "", "ofertas": [], "resumen": {"n": 0}, "fecha": datetime.now().isoformat(timespec="minutes")}
-    vistos, ofertas, consulta = set(), [], " ".join(claves)
-    for intento in ([consulta, claves[0]] if len(claves) > 1 else [consulta]):
-        listado = []
-        for ca in cliente.compras_agiles(desde=hace(dias * 24), estados=("proveedor_seleccionado",), q=intento,
-                                         por_pagina=20, max_paginas=1):
-            listado.append(ca)
-        for ca in listado:
+        return vacio
+    consultas = [" ".join(claves)] + ([claves[0]] if len(claves) > 1 else [])
+    vistos, ofertas, errores = set(), [], []
+    usada, respondio = consultas[0], False
+    for dias, solo_region in ventanas:
+        if solo_region and not regiones:
+            continue
+        donde = "tu región" if solo_region else "todo Chile"
+        for q in consultas:
+            if progreso:
+                progreso(f"Línea {linea['n']}: buscando “{q}” en {donde}, últimos {dias} días...")
+            try:
+                listado = list(cliente.compras_agiles(
+                    desde=hace(dias * 24), estados=("proveedor_seleccionado",), q=q,
+                    regiones=tuple(regiones) if solo_region else (), por_pagina=10, max_paginas=1))
+            except ErrorMP as e:
+                if e.http in (401, 403, 429):
+                    raise
+                errores.append(e)           # 504 u otro error del servidor: se prueba más liviano/amplio
+                logger.info("Mercado línea %s: %s (%s días, %s): %s", linea["n"], q, dias, donde, e)
+                continue
+            respondio = True
+            for ca in listado:
+                if len(vistos) >= CA_POR_LINEA:
+                    break
+                codigo = ca.get("codigo")
+                if not codigo or codigo in vistos:
+                    continue
+                vistos.add(codigo)
+                if progreso:
+                    progreso(f"Línea {linea['n']}: revisando {codigo} ({len(vistos)} de hasta {CA_POR_LINEA})")
+                try:
+                    ofertas += ofertas_de(cliente.compra_agil(codigo) or {}, claves)
+                except ErrorMP as e:
+                    if e.http in (401, 403, 429):
+                        raise
+                    errores.append(e)
+            resumen = resumen_mercado(ofertas, linea["unidad"])
+            if resumen["n"]:
+                usada = q
+                return {"consulta": q, "donde": f"{donde}, {dias} días", "ofertas": ofertas[:60],
+                        "resumen": resumen, "fecha": vacio["fecha"]}
             if len(vistos) >= CA_POR_LINEA:
                 break
-            codigo = ca.get("codigo")
-            if not codigo or codigo in vistos:
-                continue
-            vistos.add(codigo)
-            if progreso:
-                progreso(f"Línea {linea['n']}: revisando {codigo} ({len(vistos)} de hasta {CA_POR_LINEA})")
-            detalle = cliente.compra_agil(codigo) or {}
-            ofertas += ofertas_de(detalle, claves)
-        if ofertas:
-            consulta = intento
-            break
-    return {"consulta": consulta, "ofertas": ofertas[:60], "resumen": resumen_mercado(ofertas, linea["unidad"]),
-            "fecha": datetime.now().isoformat(timespec="minutes")}
+    if not respondio and errores:
+        raise ErrorMP("La API de Compra Ágil no respondió a tiempo (504) ni con búsquedas más chicas. "
+                      "Es una API en prueba (beta): intenta de nuevo más tarde.", 504)
+    return {"consulta": usada, "ofertas": ofertas[:60], "resumen": resumen_mercado(ofertas, linea["unidad"]),
+            "fecha": vacio["fecha"]}
 
 
-def referencias(presupuesto: dict, cliente=None, ultimas_compras=None, progreso=None) -> list[str]:
+def referencias(presupuesto: dict, cliente=None, ultimas_compras=None, progreso=None, regiones=None) -> list[str]:
     """Costos de Odoo + mercado por línea con producto. Guarda todo en el presupuesto. Devuelve avisos."""
     from .cliente import ErrorMP
     avisos = [completar_costos(presupuesto["lineas"], ultimas_compras)]
-    if cliente is None:
-        from .cliente import ClienteMP
+    if cliente is None or regiones is None:
         from .revision import leer_config
-        cliente = ClienteMP(leer_config().ticket)
+        config = leer_config()
+        regiones = config.regiones if regiones is None else regiones
+        if cliente is None:
+            from .cliente import ClienteMP
+            # pocos reintentos: un 504 de la beta tarda ~30 s; mejor probar otra búsqueda
+            cliente = ClienteMP(config.ticket, reintentos=1)
     mercado = presupuesto.setdefault("mercado", {})
     for linea in presupuesto["lineas"]:
         if linea.get("id") is None:
             continue
-        if progreso:
-            progreso(f"Línea {linea['n']}: buscando Compras Ágiles parecidas...")
         try:
-            mercado[str(linea["n"])] = buscar_mercado(linea, cliente, progreso=progreso)
+            mercado[str(linea["n"])] = buscar_mercado(linea, cliente, tuple(regiones), progreso=progreso)
         except ErrorMP as e:
-            avisos.append(f"Mercado de la línea {linea['n']}: {e}")
+            avisos.append(f"Mercado de la línea {linea['n']}: {e}" if e.http != 429 else
+                          "Mercado Público pidió bajar la velocidad (429): intenta en unos minutos.")
             if e.http in (401, 403, 429):
                 break
     presupuesto["referencias_fecha"] = datetime.now().isoformat(timespec="minutes")

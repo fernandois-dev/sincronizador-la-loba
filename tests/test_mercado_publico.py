@@ -520,8 +520,11 @@ DETALLE_CERRADA = {
 def test_claves_y_unidades():
     assert pres.palabras_clave("Diluyente para pintura sintética 1 litro") == ["diluyente", "pintura"]
     assert pres.palabras_clave("Adquisición de 2 x 4") == []
-    assert [pres.unidad_normal(u) for u in ("Litros", "LT", "Galón", "c/u", "Unidad", "Bolsa")] == \
-        ["litro", "litro", "galon", "unidad", "unidad", "bolsa"]
+    assert pres.palabras_clave("Diluyentes para pinturas. Diluyente acrilico DP-85") == ["diluyente", "pintura"]
+    assert [pres.singular(p) for p in ("galones", "pinturas", "llaves", "tornillos", "gas")] == \
+        ["galon", "pintura", "llave", "tornillo", "gas"]
+    assert [pres.unidad_normal(u) for u in ("Litros", "LT", "LTR", "Galón", "c/u", "Unidad", "Bolsa")] == \
+        ["litro", "litro", "litro", "galon", "unidad", "unidad", "bolsa"]
 
 
 def test_ofertas_y_resumen_de_mercado():
@@ -542,6 +545,38 @@ def test_buscar_mercado_consulta_cerradas_con_palabras():
     q = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)
     assert q["q"] == ["diluyente pintura"] and q["estado"] == ["proveedor_seleccionado"]
     assert m["resumen"]["mediana"] == 2300 and len(m["ofertas"]) == 2
+
+
+def test_mercado_504_prueba_busquedas_mas_livianas(monkeypatch):
+    """Caso real (9-dic-2026): la beta corta con 504 la consulta de 180 días en todo Chile."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    pedidas = []
+
+    def abrir(req, timeout=None):
+        url = req.full_url
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        if "/compra-agil/" in url:
+            return Resp(json.dumps({"success": "OK", "payload": DETALLE_CERRADA}).encode())
+        pedidas.append((q.get("region"), q["q"][0]))
+        if q.get("region"):                                   # la región responde 504
+            raise urllib.error.HTTPError(url, 504, "timeout", {}, io.BytesIO(b'{"message": "Endpoint request timed out"}'))
+        return Resp(json.dumps(_lista_ca(("999-1-COT26", "Diluyente"))).encode())
+
+    mp = ClienteMP("T", pausa=0, reintentos=0, abrir=abrir)
+    linea = {"n": 1, "pedido": "Diluyentes para pinturas", "unidad": "LTR", "cantidad": 300}
+    m = pres.buscar_mercado(linea, mp, regiones=(7,))
+    assert m["resumen"]["mediana"] == 2300 and m["donde"] == "todo Chile, 60 días"
+    assert pedidas[:4] == [(["7"], "diluyente pintura"), (["7"], "diluyente"),
+                           (["7"], "diluyente pintura"), (["7"], "diluyente")]
+
+    def siempre_504(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 504, "timeout", {}, io.BytesIO(b"{}"))
+    with pytest.raises(ErrorMP) as e:
+        pres.buscar_mercado(linea, ClienteMP("T", pausa=0, reintentos=0, abrir=siempre_504), regiones=(7,))
+    assert "beta" in str(e.value)
+    # respondió pero sin nada parecido: no es error
+    vacio = ClienteMP("T", pausa=0, abrir=lambda req, timeout=None: Resp(json.dumps(_lista_ca()).encode()))
+    assert pres.buscar_mercado(linea, vacio, regiones=(7,))["resumen"]["n"] == 0
 
 
 def test_costo_margen_y_precios():
