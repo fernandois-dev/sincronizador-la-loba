@@ -147,6 +147,29 @@ def test_cliente_tickets_paginacion_y_errores(monkeypatch):
     assert len(mp.licitaciones_activas()) == 1                 # 10500: espera y repite
 
 
+def test_429_por_consultas_seguidas_espera_y_reintenta(monkeypatch):
+    """Caso real (9-dic-2026): v1 responde 429 {"Codigo":10500,"peticiones simultáneas"}
+    y a los 2 segundos responde bien. No es la cuota diaria."""
+    esperas = []
+    monkeypatch.setattr("time.sleep", lambda s: esperas.append(s))
+    cuerpo = b'{"Codigo":10500,"Mensaje":"Lo sentimos. Hemos detectado que existen peticiones simult\xc3\xa1neas."}'
+    respuestas = [429, 429, {"Listado": [{"CodigoExterno": "X"}]}]
+
+    def abrir(req, timeout=None):
+        r = respuestas.pop(0)
+        if isinstance(r, int):
+            raise urllib.error.HTTPError(req.full_url, r, "Too Many Requests", {}, io.BytesIO(cuerpo))
+        return Resp(json.dumps(r).encode())
+    mp = ClienteMP("T", pausa=0, abrir=abrir)
+    assert len(mp.licitaciones_activas()) == 1
+    assert esperas[:2] == [5, 10]                              # espera creciente
+
+    llamadas = []
+    with pytest.raises(ErrorMP) as e:
+        cliente({"compra-agil": 429}, llamadas, reintentos=2).compra_agil("X")
+    assert len(llamadas) == 3 and e.value.http == 429 and "velocidad" in str(e.value)
+
+
 # ─────────────────────────────────────────────────────────── revisión
 def test_licitaciones_por_comuna_y_sin_repetir_consultas():
     activas = {"Listado": [{"CodigoExterno": c, "Nombre": n} for c, n in (
