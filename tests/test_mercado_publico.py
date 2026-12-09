@@ -9,7 +9,7 @@ import io
 import json
 import urllib.error
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -266,7 +266,7 @@ def test_compra_agil_mira_una_semana():
     mp = cliente({"compra-agil?": _lista_ca()}, llamadas)
     revision.revisar_compras_agiles(mp, Filtro(), AlmacenMemoria(), [7], revision.HORAS_COMPRA_AGIL)
     desde = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)["publicado_desde"][0]
-    dias = (datetime.utcnow() - datetime.strptime(desde, "%Y-%m-%dT%H:%M:%SZ")).total_seconds() / 86400
+    dias = (datetime.now(timezone.utc).replace(tzinfo=None) - datetime.strptime(desde, "%Y-%m-%dT%H:%M:%SZ")).total_seconds() / 86400
     assert 6.9 < dias < 7.1
 
 
@@ -476,11 +476,12 @@ def test_pantalla_armar_presupuesto(monkeypatch, errores_log):
         await app.esperar(0.5)
         dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
         assert problemas_en_controles(app.page) == []
-        assert "te pasas" in dlg.txt_totales.controls[-1].value            # 80 × 9.490 > 500.000
+        assert "Te pasas" in dlg.kpi["monto"].detalle.value                # 80 × 9.490 > 500.000
 
         dlg._cambiar_numero(1, "cantidad", "50")
         dlg._cambiar_producto(2, "-")                                      # 50 × 9.490 = 474.500
-        assert "quedan" in dlg.txt_totales.controls[-1].value
+        assert "Quedan" in dlg.kpi["monto"].detalle.value
+        assert dlg.kpi["cobertura"].valor.value == "1 de 3"
         dlg._guardar()
         await app.esperar()
         guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
@@ -643,17 +644,18 @@ def test_dialogo_precios_de_referencia(monkeypatch, errores_log):
         pagina.armar_presupuesto([o])
         await app.esperar(0.5)
         dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
-        textos = lambda n: " ".join(getattr(c, "value", "") or "" for c in dlg._filas[n]["referencias"].controls
-                                    if isinstance(c, __import__("flet").Text))
+        from modules.servidor.components.presupuesto_mp import textos as textos_de
+        textos = lambda n: textos_de(dlg._filas[n]["pildoras"])
         assert "Costo $6.000 neto" in textos(1) and "margen" in textos(1)
 
         await dlg.cargar_referencias()
         await app.esperar()
-        assert "mediana $2.300" in textos(1) and "ganadora $2.100" in textos(1)
+        assert "Mercado / litro" in textos(1) and "$2.300" in textos(1) and "ganadora $2.100" in textos(1)
+        assert dlg.kpi["ganancia"].valor.value.startswith("$")
         dlg._aplicar_mediana(1)
         assert dlg._linea(1)["precio"] == pres.precio_desde_mercado(dlg._linea(1), 2300, True)
         dlg._ver_ofertas(1)
-        assert dlg._filas[1]["ofertas"].visible and len(dlg._filas[1]["ofertas"].controls) == 2
+        assert dlg._filas[1]["ofertas"].visible and "Ferretería A" in textos_de(dlg._filas[1]["ofertas"])
         dlg.txt_margen.value = "30"
         dlg._aplicar_margen_todas()
         assert dlg._linea(1)["precio"] == round(6000 * 1.3 * 1.19)
