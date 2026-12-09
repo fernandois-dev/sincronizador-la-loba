@@ -208,7 +208,7 @@ def precios_con_iva() -> bool:
     return str(valor if valor is not None else "1").strip().lower() not in ("0", "no", "false")
 
 
-def armar(oportunidad, buscar=None, completar=None, leer=None) -> dict:
+def armar(oportunidad, buscar=None, completar=None, leer=None, ultimas_compras=None) -> dict:
     """Presupuesto nuevo para una OportunidadMP (bloqueante: usar asyncio.to_thread)."""
     try:
         datos = json.loads(oportunidad.datos) if oportunidad.datos else {}
@@ -222,6 +222,7 @@ def armar(oportunidad, buscar=None, completar=None, leer=None) -> dict:
     _, aviso = elegir_con_ia(lineas, completar)
     avisos.append(aviso)
     avisos.append(completar_odoo(lineas, leer))
+    avisos.append(completar_costos(lineas, ultimas_compras))
     return {"creado": datetime.now().isoformat(timespec="seconds"), "precios_con_iva": precios_con_iva(),
             "lineas": lineas, "avisos": [a for a in avisos if a]}
 
@@ -275,3 +276,238 @@ def _fmt(n) -> str:
         return ""
     n = float(n)
     return str(int(n)) if n.is_integer() else f"{n:.2f}".rstrip("0").replace(".", ",")
+
+
+# ═════════════════════════════════════════════════════════ precios de referencia
+# En Mercado Público se cotiza en NETO. Todo lo de aquí abajo está en neto; el precio de
+# la línea ("precio") sigue la convención de MP_PRECIOS_CON_IVA y se convierte con estas funciones.
+MARGEN_POR_DEFECTO = 25          # % sobre el costo
+DIAS_MERCADO = 180               # Compras Ágiles cerradas hacia atrás
+CA_POR_LINEA = 6                 # detalles de Compra Ágil consultados por línea (cuota y tiempo)
+
+_GENERICAS = {"para", "con", "sin", "tipo", "marca", "similar", "unidad", "unidades", "color", "de", "del",
+              "los", "las", "una", "uno", "por", "cada", "x", "y", "o", "en", "el", "la", "medida", "medidas",
+              "adquisicion", "compra", "suministro", "producto", "productos", "material", "materiales",
+              "solicita", "requiere", "segun", "otros", "varios"}
+
+_UNIDADES = {
+    "litro": ("litro", "litros", "lt", "lts", "l", "lit"),
+    "galon": ("galon", "galones", "gl", "gal"),
+    "unidad": ("unidad", "unidades", "un", "u", "c/u", "unid", "und"),
+    "kilo": ("kilo", "kilos", "kg", "kilogramo", "kilogramos"),
+    "metro": ("metro", "metros", "mt", "mts", "m"),
+    "caja": ("caja", "cajas"),
+}
+
+
+def unidad_normal(texto: str) -> str:
+    from .filtros import normalizar
+    t = normalizar(texto).strip(" .")
+    return next((k for k, alias in _UNIDADES.items() if t in alias), t)
+
+
+def neto(precio: float, con_iva: bool) -> float:
+    return precio / (1 + IVA) if con_iva else precio
+
+
+def bruto(precio_neto: float, con_iva: bool) -> int:
+    return int(round(precio_neto * (1 + IVA) if con_iva else precio_neto))
+
+
+def palabras_clave(texto: str, maximo: int = 2) -> list[str]:
+    """'Diluyente para pintura sintética 1 litro' -> ['diluyente', 'pintura']."""
+    from .filtros import normalizar
+    palabras = [p for p in re.findall(r"[a-z]+", normalizar(texto)) if len(p) >= 4 and p not in _GENERICAS]
+    return palabras[:maximo]
+
+
+# ── costo: última compra confirmada en Odoo ──
+def _ultimas_compras(ids: list[int]) -> dict[int, dict]:
+    """{id plantilla: {costo, fecha, proveedor}} con la compra confirmada más reciente (precio neto)."""
+    from modules.ia.herramientas import ESTADOS_CONFIRMADOS, _odoo
+    if not ids:
+        return {}
+    lineas = _odoo("purchase.order.line", "search_read",
+                   [("order_id.state", "in", ESTADOS_CONFIRMADOS), ("product_id.product_tmpl_id", "in", ids)],
+                   fields=["product_id", "price_unit", "date_order", "partner_id"],
+                   order="date_order desc", limit=len(ids) * 15)
+    productos = sorted({l["product_id"][0] for l in lineas if l.get("product_id")})
+    plantilla = {p["id"]: p["product_tmpl_id"][0]
+                 for p in (_odoo("product.product", "read", productos, fields=["product_tmpl_id"]) if productos else [])}
+    resultado = {}
+    for l in lineas:
+        t = plantilla.get(l["product_id"][0]) if l.get("product_id") else None
+        if t is not None and t not in resultado and l.get("price_unit"):
+            resultado[t] = {"costo": float(l["price_unit"]), "fecha": (l.get("date_order") or "")[:10],
+                            "proveedor": l["partner_id"][1] if l.get("partner_id") else ""}
+    return resultado
+
+
+def completar_costos(lineas: list[dict], ultimas_compras=None) -> str:
+    """Agrega costo/costo_fecha/costo_proveedor a cada opción. Devuelve aviso si Odoo falla."""
+    ultimas_compras = ultimas_compras or _ultimas_compras
+    ids = sorted({o["id"] for linea in lineas for o in linea.get("opciones") or []})
+    try:
+        compras = ultimas_compras(ids)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Presupuesto: no se pudo leer las compras de Odoo: %s", e)
+        return f"No se pudo leer el costo en Odoo ({e})."
+    for linea in lineas:
+        for o in linea.get("opciones") or []:
+            c = compras.get(o["id"]) or {}
+            o["costo"], o["costo_fecha"], o["costo_proveedor"] = c.get("costo"), c.get("fecha", ""), c.get("proveedor", "")
+    return ""
+
+
+# ── mercado: lo que cotizaron otros en Compras Ágiles cerradas ──
+def _producto_de_cotizacion(cot: dict, solicitados: list[dict]) -> dict:
+    """El producto solicitado al que corresponde una línea cotizada (por código o por nombre)."""
+    from .filtros import normalizar
+    if len(solicitados) == 1:
+        return solicitados[0]
+    codigo = cot.get("codigo_producto")
+    if codigo is not None:
+        por_codigo = [s for s in solicitados if s.get("codigo_producto") == codigo]
+        if por_codigo:
+            return por_codigo[0]
+    nombre = set(normalizar(f"{cot.get('nombre', '')} {cot.get('descripcion', '')}").split())
+    return max(solicitados, key=lambda s: len(nombre & set(normalizar(s.get("nombre", "")).split())), default={})
+
+
+def ofertas_de(detalle: dict, claves: list[str]) -> list[dict]:
+    """Precios unitarios NETOS ofertados en una Compra Ágil para productos que contienen las claves."""
+    from .filtros import normalizar
+    solicitados = detalle.get("productos_solicitados") or []
+    inst = detalle.get("institucion") or {}
+    fecha = ((detalle.get("fechas") or {}).get("fecha_cierre") or "")[:10]
+    ofertas = []
+    for prov in detalle.get("proveedores_cotizando") or []:
+        seleccion = prov.get("seleccion") or {}
+        # Campos de selección marcados "no confirmados" en la guía oficial: se leen con cuidado.
+        estado = normalizar(str(prov.get("estado_por_comprador") or ""))
+        elegido = bool(seleccion.get("proveedor_seleccionado")) or (
+            bool(re.search(r"selecc|adjudic", estado)) and not re.search(r"\bno\b|rechaz|inadmis|desest", estado))
+        for cot in prov.get("productos_cotizados") or []:
+            sol = _producto_de_cotizacion(cot, solicitados)
+            texto = normalizar(f"{sol.get('nombre', '')} {sol.get('descripcion', '')} {cot.get('nombre', '')}")
+            if claves and not all(re.search(r"\b" + re.escape(c), texto) for c in claves[:1]):
+                continue
+            cantidad = _num(cot.get("cantidad"), 0) or _num(sol.get("cantidad"), 0)
+            precio = cot.get("precio_unitario")
+            if precio in (None, "") and cot.get("monto_total_producto") and cantidad:
+                precio = _num(cot["monto_total_producto"]) / cantidad
+            precio = _num(precio, 0)
+            if precio <= 0:
+                continue
+            ofertas.append({
+                "compra_agil": detalle.get("codigo", ""), "fecha": fecha,
+                "organismo": inst.get("organismo_comprador", ""), "region": inst.get("nombre_region", ""),
+                "producto": (sol.get("nombre") or cot.get("nombre") or "")[:120],
+                "unidad": unidad_normal(sol.get("unidad_medida") or cot.get("unidad_medida") or ""),
+                "cantidad": cantidad, "precio_neto": round(precio),
+                "proveedor": prov.get("razon_social", ""), "seleccionado": elegido,
+            })
+    return ofertas
+
+
+def resumen_mercado(ofertas: list[dict], unidad: str) -> dict:
+    """Mín/mediana/máx de las ofertas en la misma unidad que lo pedido (si la unidad se conoce)."""
+    import statistics
+    u = unidad_normal(unidad)
+    mismas = [o for o in ofertas if o["unidad"] == u] if u else ofertas
+    precios = sorted(o["precio_neto"] for o in mismas)
+    if not precios:
+        return {"n": 0, "unidad": u, "otras_unidades": len(ofertas)}
+    ganadoras = [o["precio_neto"] for o in mismas if o.get("seleccionado")]
+    return {"n": len(precios), "unidad": u, "min": precios[0], "mediana": round(statistics.median(precios)),
+            "max": precios[-1], "compras": len({o["compra_agil"] for o in mismas}),
+            "ganadora": round(statistics.median(ganadoras)) if ganadoras else None,
+            "otras_unidades": len(ofertas) - len(mismas)}
+
+
+def buscar_mercado(linea: dict, cliente, dias: int = DIAS_MERCADO, progreso=None) -> dict:
+    """Busca Compras Ágiles con proveedor seleccionado de los últimos `dias` que pidan algo parecido."""
+    from .cliente import hace
+    claves = palabras_clave(linea["pedido"])
+    if not claves:
+        return {"consulta": "", "ofertas": [], "resumen": {"n": 0}, "fecha": datetime.now().isoformat(timespec="minutes")}
+    vistos, ofertas, consulta = set(), [], " ".join(claves)
+    for intento in ([consulta, claves[0]] if len(claves) > 1 else [consulta]):
+        listado = []
+        for ca in cliente.compras_agiles(desde=hace(dias * 24), estados=("proveedor_seleccionado",), q=intento,
+                                         por_pagina=20, max_paginas=1):
+            listado.append(ca)
+        for ca in listado:
+            if len(vistos) >= CA_POR_LINEA:
+                break
+            codigo = ca.get("codigo")
+            if not codigo or codigo in vistos:
+                continue
+            vistos.add(codigo)
+            if progreso:
+                progreso(f"Línea {linea['n']}: revisando {codigo} ({len(vistos)} de hasta {CA_POR_LINEA})")
+            detalle = cliente.compra_agil(codigo) or {}
+            ofertas += ofertas_de(detalle, claves)
+        if ofertas:
+            consulta = intento
+            break
+    return {"consulta": consulta, "ofertas": ofertas[:60], "resumen": resumen_mercado(ofertas, linea["unidad"]),
+            "fecha": datetime.now().isoformat(timespec="minutes")}
+
+
+def referencias(presupuesto: dict, cliente=None, ultimas_compras=None, progreso=None) -> list[str]:
+    """Costos de Odoo + mercado por línea con producto. Guarda todo en el presupuesto. Devuelve avisos."""
+    from .cliente import ErrorMP
+    avisos = [completar_costos(presupuesto["lineas"], ultimas_compras)]
+    if cliente is None:
+        from .cliente import ClienteMP
+        from .revision import leer_config
+        cliente = ClienteMP(leer_config().ticket)
+    mercado = presupuesto.setdefault("mercado", {})
+    for linea in presupuesto["lineas"]:
+        if linea.get("id") is None:
+            continue
+        if progreso:
+            progreso(f"Línea {linea['n']}: buscando Compras Ágiles parecidas...")
+        try:
+            mercado[str(linea["n"])] = buscar_mercado(linea, cliente, progreso=progreso)
+        except ErrorMP as e:
+            avisos.append(f"Mercado de la línea {linea['n']}: {e}")
+            if e.http in (401, 403, 429):
+                break
+    presupuesto["referencias_fecha"] = datetime.now().isoformat(timespec="minutes")
+    return [a for a in avisos if a]
+
+
+# ── cálculos por línea (en neto y por unidad pedida, para comparar con el mercado) ──
+def precio_neto_por_pedida(linea: dict, con_iva: bool) -> float | None:
+    """Tu precio neto por unidad PEDIDA (ej. por litro aunque cotices galones)."""
+    pedida = linea.get("cantidad_pedida") or linea.get("cantidad")
+    if not pedida or linea.get("id") is None:
+        return None
+    return neto((linea.get("cantidad") or 0) * (linea.get("precio") or 0), con_iva) / pedida
+
+
+def margen(linea: dict, con_iva: bool) -> float | None:
+    """% de margen sobre el precio neto, según el costo de la última compra."""
+    o = opcion(linea)
+    if not o or not o.get("costo") or not linea.get("precio"):
+        return None
+    pn = neto(linea["precio"], con_iva)
+    return (pn - o["costo"]) / pn * 100 if pn else None
+
+
+def precio_con_margen(linea: dict, margen_pct: float, con_iva: bool) -> int | None:
+    """Precio de la línea (en la convención de IVA) = costo × (1 + margen)."""
+    o = opcion(linea)
+    if not o or not o.get("costo"):
+        return None
+    return bruto(o["costo"] * (1 + margen_pct / 100), con_iva)
+
+
+def precio_desde_mercado(linea: dict, precio_neto_pedida: float, con_iva: bool) -> int | None:
+    """Precio de la línea tal que el neto por unidad pedida sea `precio_neto_pedida`."""
+    pedida = linea.get("cantidad_pedida") or linea.get("cantidad")
+    if not pedida or not linea.get("cantidad"):
+        return None
+    return bruto(precio_neto_pedida * pedida / linea["cantidad"], con_iva)

@@ -496,3 +496,137 @@ def test_pantalla_armar_presupuesto(monkeypatch, errores_log):
 
     asyncio.run(prueba())
     assert [r.getMessage() for r in errores_log] == []
+
+
+# ─────────────────────────────────────────────────────────── precios de referencia
+DETALLE_CERRADA = {
+    "codigo": "999-1-COT26", "fechas": {"fecha_cierre": "2026-11-20T15:00:00Z"},
+    "institucion": {"organismo_comprador": "Municipalidad de Talca", "nombre_region": "Maule"},
+    "productos_solicitados": [
+        {"codigo_producto": 1, "nombre": "Diluyente sintético", "cantidad": 100, "unidad_medida": "Litro"},
+        {"codigo_producto": 2, "nombre": "Brocha 2 pulgadas", "cantidad": 10, "unidad_medida": "Unidad"}],
+    "proveedores_cotizando": [
+        {"razon_social": "Ferretería A", "seleccion": {"proveedor_seleccionado": True},
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": 2100, "cantidad": 100},
+                                 {"codigo_producto": 2, "precio_unitario": 1500, "cantidad": 10}]},
+        {"razon_social": "Ferretería B", "estado_por_comprador": "No seleccionada",
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": None, "monto_total_producto": 250000,
+                                  "cantidad": 100}]},
+        {"razon_social": "Ferretería C",
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": 0, "cantidad": 100}]},   # sin precio
+    ]}
+
+
+def test_claves_y_unidades():
+    assert pres.palabras_clave("Diluyente para pintura sintética 1 litro") == ["diluyente", "pintura"]
+    assert pres.palabras_clave("Adquisición de 2 x 4") == []
+    assert [pres.unidad_normal(u) for u in ("Litros", "LT", "Galón", "c/u", "Unidad", "Bolsa")] == \
+        ["litro", "litro", "galon", "unidad", "unidad", "bolsa"]
+
+
+def test_ofertas_y_resumen_de_mercado():
+    ofertas = pres.ofertas_de(DETALLE_CERRADA, ["diluyente"])
+    assert [(o["proveedor"], o["precio_neto"], o["unidad"], o["seleccionado"]) for o in ofertas] == [
+        ("Ferretería A", 2100, "litro", True), ("Ferretería B", 2500, "litro", False)]
+    r = pres.resumen_mercado(ofertas, "Litros")
+    assert (r["n"], r["min"], r["mediana"], r["max"], r["ganadora"], r["compras"]) == (2, 2100, 2300, 2500, 2100, 1)
+    assert pres.resumen_mercado(ofertas, "Galón")["n"] == 0 and pres.resumen_mercado(ofertas, "Galón")["otras_unidades"] == 2
+
+
+def test_buscar_mercado_consulta_cerradas_con_palabras():
+    llamadas = []
+    mp = cliente({"compra-agil/999-1-COT26": {"success": "OK", "payload": DETALLE_CERRADA},
+                  "compra-agil?": _lista_ca(("999-1-COT26", "Diluyente"))}, llamadas)
+    linea = {"n": 1, "pedido": "Diluyente para pintura", "unidad": "Litro", "cantidad": 300}
+    m = pres.buscar_mercado(linea, mp)
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)
+    assert q["q"] == ["diluyente pintura"] and q["estado"] == ["proveedor_seleccionado"]
+    assert m["resumen"]["mediana"] == 2300 and len(m["ofertas"]) == 2
+
+
+def test_costo_margen_y_precios():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    pres.elegir_con_ia(lineas, respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"}]))
+    pres.completar_odoo(lineas, leer_falso)
+    assert pres.completar_costos(lineas, lambda ids: {101: {"costo": 6000, "fecha": "2026-10-01", "proveedor": "X"}}) == ""
+    l1 = lineas[0]
+    assert pres.opcion(l1)["costo"] == 6000 and pres.opcion(lineas[1])["costo"] is None
+    # precio 9.490 con IVA → 7.975 neto → margen (7.975-6.000)/7.975 ≈ 24,8 %
+    assert round(pres.margen(l1, True)) == 25
+    assert pres.precio_con_margen(l1, 25, True) == round(6000 * 1.25 * 1.19)
+    assert pres.precio_con_margen(l1, 25, False) == 7500
+    # 80 galones por 300 litros pedidos: para quedar en $2.300 neto por litro → 300×2.300/80 neto por galón
+    assert pres.precio_desde_mercado(l1, 2300, False) == round(300 * 2300 / 80)
+    l1["precio"] = round(300 * 2300 / 80)
+    assert round(pres.precio_neto_por_pedida(l1, False)) == 2300
+    assert "No se pudo leer el costo" in pres.completar_costos(lineas, lambda ids: 1 / 0)
+
+
+def test_ultimas_compras_desde_odoo(monkeypatch):
+    from modules.ia import herramientas
+
+    def odoo(modelo, metodo, *args, **kwargs):
+        if modelo == "purchase.order.line":
+            assert ("product_id.product_tmpl_id", "in", [101, 102]) in args[0]
+            return [{"product_id": [5, "x"], "price_unit": 6100.0, "date_order": "2026-11-02 10:00:00", "partner_id": [9, "Prov Uno"]},
+                    {"product_id": [5, "x"], "price_unit": 5800.0, "date_order": "2026-06-01 10:00:00", "partner_id": [9, "Prov Uno"]},
+                    {"product_id": [6, "y"], "price_unit": 1900.0, "date_order": "2026-09-01 10:00:00", "partner_id": False}]
+        return [{"id": 5, "product_tmpl_id": [101, "a"]}, {"id": 6, "product_tmpl_id": [102, "b"]}]
+    monkeypatch.setattr(herramientas, "_odoo", odoo)
+    assert pres._ultimas_compras([101, 102]) == {
+        101: {"costo": 6100.0, "fecha": "2026-11-02", "proveedor": "Prov Uno"},     # la más reciente
+        102: {"costo": 1900.0, "fecha": "2026-09-01", "proveedor": ""}}
+
+
+def test_dialogo_precios_de_referencia(monkeypatch, errores_log):
+    from modules.servidor.components.presupuesto_mp import DialogoPresupuesto
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    OportunidadMP.objects.all().delete()
+    o = _oportunidad(datos=json.dumps(DATOS_CA), monto=2000000)
+    real = pres.armar
+    monkeypatch.setattr(pagina_mp.pres, "armar", lambda op: real(
+        op, buscar=buscar_falso, leer=leer_falso, ultimas_compras=lambda ids: {101: {"costo": 6000, "fecha": "2026-10-01",
+                                                                                   "proveedor": "Prov"}},
+        completar=respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"}])))
+
+    def referencias_falsas(p, progreso=None):
+        progreso("Línea 1: buscando...")
+        ofertas = pres.ofertas_de(DETALLE_CERRADA, ["diluyente"])
+        p.setdefault("mercado", {})["1"] = {"consulta": "diluyente pintura", "ofertas": ofertas,
+                                            "resumen": pres.resumen_mercado(ofertas, "Litro")}
+        return []
+    monkeypatch.setattr(pres, "referencias", referencias_falsas)
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        pagina.armar_presupuesto([o])
+        await app.esperar(0.5)
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        textos = lambda n: " ".join(getattr(c, "value", "") or "" for c in dlg._filas[n]["referencias"].controls
+                                    if isinstance(c, __import__("flet").Text))
+        assert "Costo $6.000 neto" in textos(1) and "margen" in textos(1)
+
+        await dlg.cargar_referencias()
+        await app.esperar()
+        assert "mediana $2.300" in textos(1) and "ganadora $2.100" in textos(1)
+        dlg._aplicar_mediana(1)
+        assert dlg._linea(1)["precio"] == pres.precio_desde_mercado(dlg._linea(1), 2300, True)
+        dlg._ver_ofertas(1)
+        assert dlg._filas[1]["ofertas"].visible and len(dlg._filas[1]["ofertas"].controls) == 2
+        dlg.txt_margen.value = "30"
+        dlg._aplicar_margen_todas()
+        assert dlg._linea(1)["precio"] == round(6000 * 1.3 * 1.19)
+        assert problemas_en_controles(app.page) == []
+        guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
+        assert guardado["mercado"]["1"]["resumen"]["mediana"] == 2300          # quedó guardado
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []
