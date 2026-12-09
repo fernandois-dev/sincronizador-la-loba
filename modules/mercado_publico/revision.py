@@ -141,17 +141,23 @@ class AlmacenDjango:
 
 
 # ─────────────────────────────────────────────────────────────── licitaciones
+def _nada(texto: str) -> None:
+    pass
+
+
 def revisar_licitaciones(mp: ClienteMP, filtro: Filtro, almacen, regiones: list[int],
-                         zona: Zona | None = None) -> list[dict]:
+                         zona: Zona | None = None, progreso=_nada) -> list[dict]:
     """1 consulta para el listado + 1 por cada licitación nueva que calce por nombre."""
     fuera_zona = "fuera_region"
     encontradas = []
-    for lic in mp.licitaciones_activas():
-        codigo, nombre = lic.get("CodigoExterno"), lic.get("Nombre", "")
-        if not codigo or not filtro.coincidencias(nombre):
-            continue
-        if almacen.existe(LICITACION, codigo):
-            continue                                   # ya la conocemos: no gastar consulta
+    progreso("Licitaciones: leyendo el listado de activas...")
+    candidatas = [lic for lic in mp.licitaciones_activas()
+                  if lic.get("CodigoExterno") and filtro.coincidencias(lic.get("Nombre", ""))
+                  and not almacen.existe(LICITACION, lic["CodigoExterno"])]   # conocidas: no gastar consulta
+    for n, lic in enumerate(candidatas, 1):
+        progreso(f"Licitaciones: {n} de {len(candidatas)} por revisar "
+                 f"({len(encontradas)} en tu zona)")
+        codigo, nombre = lic["CodigoExterno"], lic.get("Nombre", "")
         det = mp.licitacion(codigo) or lic
         comprador = det.get("Comprador") or {}
         region = comprador.get("RegionUnidad") or ""
@@ -192,16 +198,20 @@ def revisar_licitaciones(mp: ClienteMP, filtro: Filtro, almacen, regiones: list[
 
 # ─────────────────────────────────────────────────────────────── Compra Ágil
 def revisar_compras_agiles(mp: ClienteMP, filtro: Filtro, almacen, regiones: list[int],
-                           horas: float = 24, zona: Zona | None = None) -> list[dict]:
+                           horas: float = 24, zona: Zona | None = None, progreso=_nada) -> list[dict]:
     """Recorre las publicadas en las últimas `horas` (50 por consulta) y pide detalle
     solo de las nuevas que calzan."""
     encontradas = []
+    vistas = 0
+    progreso("Compra Ágil: leyendo las publicadas...")
     for ca in mp.compras_agiles(desde=hace(horas), regiones=tuple(regiones)):
+        vistas += 1
         codigo, nombre = ca.get("codigo"), ca.get("nombre", "")
         if not codigo or not filtro.coincidencias(nombre):
             continue
         if almacen.existe(COMPRA_AGIL, codigo):
             continue
+        progreso(f"Compra Ágil: {vistas} leídas ({len(encontradas)} en tu zona)")
         det = mp.compra_agil(codigo) or ca
         prods = det.get("productos_solicitados") or []
         productos = "; ".join(
@@ -259,7 +269,8 @@ class Resumen:
 
 
 def revisar(config: ConfigMP | None = None, horas: float = 48, cliente: ClienteMP | None = None,
-            almacen=None, filtro: Filtro | None = None) -> Resumen:
+            almacen=None, filtro: Filtro | None = None, progreso=_nada) -> Resumen:
+    """progreso(texto) se llama desde este hilo; quien lo pasa debe llevarlo a la pantalla."""
     """Revisa licitaciones y Compras Ágiles; un error en una no impide la otra."""
     config = config or leer_config()
     mp = cliente or ClienteMP(config.ticket)
@@ -267,9 +278,10 @@ def revisar(config: ConfigMP | None = None, horas: float = 48, cliente: ClienteM
     filtro = filtro or Filtro()
     resumen = Resumen()
     pasos = (
-        (LICITACION, lambda: revisar_licitaciones(mp, filtro, almacen, config.regiones, config.zona)),
+        (LICITACION, lambda: revisar_licitaciones(mp, filtro, almacen, config.regiones, config.zona,
+                                                 progreso)),
         (COMPRA_AGIL, lambda: revisar_compras_agiles(mp, filtro, almacen, config.regiones, horas,
-                                                     config.zona)),
+                                                     config.zona, progreso)),
     )
     for fuente, paso in pasos:
         try:

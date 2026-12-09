@@ -22,8 +22,8 @@ log = logging.getLogger(__name__)
 URL_V1 = "https://api.mercadopublico.cl/servicios/v1/publico"
 URL_V2 = "https://api2.mercadopublico.cl/v2"
 
-# Segundos de espera ante un 429 (se duplica en cada reintento: 5, 10, 20, 40)
-ESPERA_429 = 5
+# Segundos de espera ante un 429 (se duplica en cada reintento: 4, 8, 16, 32)
+ESPERA_429 = 4
 
 # Códigos de estado de licitaciones (v1)
 ESTADOS_LICITACION = {5: "Publicada", 6: "Cerrada", 7: "Desierta", 8: "Adjudicada",
@@ -46,7 +46,7 @@ class ClienteMP:
     """
 
     def __init__(self, ticket: str, timeout: float = 40, reintentos: int = 4,
-                 pausa: float = 1.0, abrir=urllib.request.urlopen):
+                 pausa: float = 2.0, abrir=urllib.request.urlopen):
         if not ticket:
             raise ValueError("Falta el ticket de Mercado Público (variable MP_TICKET).")
         self.ticket = ticket

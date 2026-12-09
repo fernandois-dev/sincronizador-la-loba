@@ -19,7 +19,7 @@ from modules.servidor.models import OportunidadMP
 from pages.generic_page import GenericPage
 from utilities import pendientes, servicios
 from utilities.conditions import Conditions
-from utilities.flet_compat import abrir_unico, abrir_dialogo, cerrar_dialogo, tarea_async
+from utilities.flet_compat import abrir_unico, abrir_dialogo, cerrar_dialogo, en_pagina, tarea_async
 
 logger = get_logger(__name__)
 
@@ -131,10 +131,22 @@ class MercadoPublicoPage(GenericPage):
             abrir_unico(self.page, ft.SnackBar(ft.Text(str(e)), bgcolor=ft.Colors.ERROR, duration=10000))
             return
         self.cancel_selection()
-        zona = ", ".join(config.comunas) if config.comunas else "todas las comunas"
+        zona = ", ".join(c.title() for c in config.comunas[:3]) + (" y alrededores" if len(config.comunas) > 3
+                                                                    else "") if config.comunas else "todo Chile"
+        inicio = datetime.now()
         self.loading.show(f"Revisando Mercado Público ({zona})...")
+
+        async def mostrar(texto):
+            segundos = int((datetime.now() - inicio).total_seconds())
+            self.loading.txt_message.value = f"{texto}\n{segundos // 60}:{segundos % 60:02d} min"
+            if en_pagina(self.loading.txt_message):
+                self.loading.txt_message.update()
+
+        def progreso(texto):            # se llama desde el hilo de la revisión
+            self.page.run_task(mostrar, texto)
+
         try:
-            resumen = await asyncio.to_thread(revision.revisar, config)
+            resumen = await asyncio.to_thread(revision.revisar, config, progreso=progreso)
         except Exception as e:  # noqa: BLE001
             logger.error("Error al revisar Mercado Público.", exc_info=True)
             self.loading.hide()

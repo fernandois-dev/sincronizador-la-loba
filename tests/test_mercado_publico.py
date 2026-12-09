@@ -162,7 +162,7 @@ def test_429_por_consultas_seguidas_espera_y_reintenta(monkeypatch):
         return Resp(json.dumps(r).encode())
     mp = ClienteMP("T", pausa=0, abrir=abrir)
     assert len(mp.licitaciones_activas()) == 1
-    assert esperas[:2] == [5, 10]                              # espera creciente
+    assert esperas[:2] == [4, 8]                               # espera creciente
 
     llamadas = []
     with pytest.raises(ErrorMP) as e:
@@ -182,7 +182,9 @@ def test_licitaciones_por_comuna_y_sin_repetir_consultas():
                   "codigo=C-1": _lic("C-1", "Adquisición de pinturas", "San Clemente"),
                   "estado=activas": activas}, llamadas)
     almacen = AlmacenMemoria()
-    nuevas = revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA))
+    avance = []
+    nuevas = revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA), avance.append)
+    assert "Licitaciones: 3 de 3 por revisar (1 en tu zona)" in avance
     assert [o["codigo"] for o in nuevas] == ["A-1", "C-1"]
     assert "40 Galón Pintura látex blanca" in nuevas[0]["productos"]
     assert nuevas[0]["fecha_cierre"] == "2099-12-20T15:00:00"
@@ -271,7 +273,8 @@ def test_pantalla_oportunidades(monkeypatch, errores_log):
     _oportunidad(codigo="3-3-COT26", seguimiento="fuera_region")
     assert pendientes.oportunidades_mp() == 1
 
-    def revisar_falso(config, horas=48):
+    def revisar_falso(config, horas=48, progreso=None):
+        progreso("Licitaciones: 1 de 2 por revisar (0 en tu zona)")
         _oportunidad(codigo="4-4-COT26", nombre="Pinturas látex", fecha_cierre=datetime.now() + timedelta(hours=5))
         r = revision.Resumen()
         r.nuevas["compra_agil"] = 1
