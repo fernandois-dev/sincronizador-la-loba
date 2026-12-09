@@ -188,7 +188,7 @@ def test_licitaciones_por_comuna_y_sin_repetir_consultas():
     assert [o["codigo"] for o in nuevas] == ["A-1", "C-1"]
     assert "40 Galón Pintura látex blanca" in nuevas[0]["productos"]
     assert nuevas[0]["fecha_cierre"] == "2099-12-20T15:00:00"
-    assert almacen.ops[("licitacion", "B-1")]["seguimiento"] == "fuera_region"
+    assert almacen.ops[(revision.LICITACION, "B-1")]["seguimiento"] == "fuera_region"
     assert not any("D-1" in u for u, _ in llamadas)            # alimentación ni se consultó
     llamadas.clear()
     assert revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA)) == []
@@ -235,25 +235,45 @@ def test_revisar_guarda_en_la_base_y_respeta_seguimiento():
                   "compra-agil": 504}, reintentos=0)
     config = revision.ConfigMP(ticket="T")
     r = revision.revisar(config, cliente=mp)
-    assert r.nuevas["licitacion"] == 1 and "compra_agil" in r.errores   # un error no frena lo demás
+    assert r.nuevas[revision.LICITACION] == 1 and revision.COMPRA_AGIL in r.errores   # un error no frena lo demás
     o = OportunidadMP.objects.get(codigo="A-1")
     assert (o.comuna, o.monto, o.seguimiento) == ("Talca", 2500000, "nueva")
     assert o.fecha_cierre == datetime(2099, 12, 20, 15, 0)
     assert json.loads(o.datos)["CodigoExterno"] == "A-1"
+    assert o.entrega == "Ver bases"                     # la licitación de prueba no trae adjudicación
 
     o.seguimiento = "postular"
     o.save()
-    revision.AlmacenDjango().guardar({"fuente": "licitacion", "codigo": "A-1", "nombre": "otro"})
+    revision.AlmacenDjango().guardar({"fuente": revision.LICITACION, "codigo": "A-1", "nombre": "otro"})
     o.refresh_from_db()
     assert o.seguimiento == "postular" and o.nombre == "otro"
     # la fecha de Compra Ágil viene en UTC: se guarda en hora de Chile
     assert revision._fecha("2026-12-12T18:00:00Z") == datetime(2026, 12, 12, 15, 0)
 
 
+def test_entrega():
+    assert revision.entrega(revision.COMPRA_AGIL, {"entrega": {"plazo_entrega_dias": 5,
+                                                               "direccion_entrega": "1 Norte, Talca"}}) \
+        == ("5 días", "1 Norte, Talca")
+    assert revision.entrega(revision.COMPRA_AGIL, {"entrega": {"plazo_entrega_dias": 1}})[0] == "1 día"
+    assert revision.entrega(revision.COMPRA_AGIL, {})[0] == ""
+    lic = {"Fechas": {"FechaEstimadaAdjudicacion": "2027-01-27T20:00:00"}, "DireccionEntrega": ""}
+    assert revision.entrega(revision.LICITACION, lic) == ("Ver bases · adj. 27-01-2027", "")
+
+
+def test_compra_agil_mira_una_semana():
+    llamadas = []
+    mp = cliente({"compra-agil?": _lista_ca()}, llamadas)
+    revision.revisar_compras_agiles(mp, Filtro(), AlmacenMemoria(), [7], revision.HORAS_COMPRA_AGIL)
+    desde = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)["publicado_desde"][0]
+    dias = (datetime.utcnow() - datetime.strptime(desde, "%Y-%m-%dT%H:%M:%SZ")).total_seconds() / 86400
+    assert 6.9 < dias < 7.1
+
+
 # ─────────────────────────────────────────────────────────── pantalla
 def _oportunidad(**kw):
     from modules.servidor.models import OportunidadMP
-    base = dict(fuente="compra_agil", codigo="1-1-COT26", nombre="Candados y cerraduras bodega",
+    base = dict(fuente=revision.COMPRA_AGIL, codigo="1-1-COT26", nombre="Candados y cerraduras bodega",
                 organismo="Hospital Regional de Talca", comuna="Talca", monto=800000,
                 fecha_cierre=datetime.now() + timedelta(days=3), productos="20 Unidad Candado 50 mm; 4 Unidad Cerradura",
                 url="https://example.invalid/ficha", primera_vez=datetime.now())
@@ -277,7 +297,7 @@ def test_pantalla_oportunidades(monkeypatch, errores_log):
         progreso("Licitaciones: 1 de 2 por revisar (0 en tu zona)")
         _oportunidad(codigo="4-4-COT26", nombre="Pinturas látex", fecha_cierre=datetime.now() + timedelta(hours=5))
         r = revision.Resumen()
-        r.nuevas["compra_agil"] = 1
+        r.nuevas[revision.COMPRA_AGIL] = 1
         return r
 
     monkeypatch.setattr(pagina_mp.revision, "leer_config", lambda: revision.ConfigMP(ticket="T"))

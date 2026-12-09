@@ -479,6 +479,8 @@ class OportunidadMP(models.Model):
                              is_sortable=True, is_searchable=True)
     fecha_cierre = CustomDateTimeField(verbose_name="Cierre", null=True, blank=True, column_width=150,
                                        is_sortable=True)
+    # Compra Ágil: "5 días" (plazo de la API). Licitación: "Ver bases · adj. 27-01-2027"
+    entrega = CustomCharField(max_length=60, verbose_name="Entrega", default="", blank=True, column_width=170)
     nombre = CustomCharField(max_length=500, verbose_name="Nombre", default="", column_width=380,
                              is_sortable=True, is_searchable=True)
     organismo = CustomCharField(max_length=255, verbose_name="Organismo", default="", blank=True,

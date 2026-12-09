@@ -7,6 +7,7 @@ conocidas no se vuelven a consultar. El seguimiento (nueva / vista / postular /
 descartada) es solo local: la API no permite postular, eso se hace en mercadopublico.cl.
 """
 import asyncio
+import json
 from datetime import datetime, timedelta
 
 import flet as ft
@@ -59,7 +60,7 @@ class MercadoPublicoPage(GenericPage):
         self.display_btn_desactivar = False
         self.loading = Loading(self.page, open=False)
         self.conditions = Conditions(
-            fields_order=["seguimiento", "fuente", "codigo", "fecha_cierre", "nombre", "organismo", "comuna",
+            fields_order=["seguimiento", "fuente", "codigo", "fecha_cierre", "entrega", "nombre", "organismo", "comuna",
                           "monto", "coincidencias", "productos", "primera_vez"],
             fields_conditions_display={
                 "seguimiento": lambda obj: {"bgcolor": _COLOR_SEGUIMIENTO.get(obj.seguimiento,
@@ -189,6 +190,13 @@ class MercadoPublicoPage(GenericPage):
         monto = f"${o.monto:,.0f}".replace(",", ".") if o.monto else "sin monto informado"
         cierre = o.fecha_cierre.strftime("%d-%m-%Y %H:%M") if o.fecha_cierre else "?"
         lineas = [p.strip() for p in (o.productos or "").split(";") if p.strip()]
+        try:
+            datos = json.loads(o.datos) if o.datos else {}
+        except ValueError:
+            datos = {}
+        plazo, direccion = revision.entrega(o.fuente, datos)
+        if o.fuente == revision.LICITACION:
+            plazo = (plazo + " (el plazo de entrega está en las bases, en los adjuntos de la ficha)").strip()
 
         def fila(etiqueta, valor):
             return ft.Row([ft.Text(etiqueta, weight=ft.FontWeight.BOLD, width=110),
@@ -203,6 +211,8 @@ class MercadoPublicoPage(GenericPage):
                 fila("Comuna", o.comuna or o.region),
                 fila("Monto", monto),
                 fila("Cierre", cierre),
+                fila("Entrega", plazo),
+                fila("Dirección", direccion),
                 fila("Palabras", o.coincidencias),
                 ft.Divider(),
                 ft.Text(f"Productos pedidos ({len(lineas)})", weight=ft.FontWeight.BOLD),

@@ -36,9 +36,10 @@ URL_LICITACION = ("https://www.mercadopublico.cl/Procurement/Modules/RFB/"
                   "DetailsAcquisition.aspx?idlicitacion={}")
 URL_COMPRA_AGIL = "https://buscador.mercadopublico.cl/ficha?code={}"   # verificar con una real
 
-LICITACION = "licitacion"
-COMPRA_AGIL = "compra_agil"
-NOMBRE_FUENTE = {LICITACION: "Licitación", COMPRA_AGIL: "Compra Ágil"}
+LICITACION = "Licitación"
+COMPRA_AGIL = "Compra Ágil"
+NOMBRE_FUENTE = {LICITACION: LICITACION, COMPRA_AGIL: COMPRA_AGIL}
+HORAS_COMPRA_AGIL = 7 * 24   # las Compras Ágiles duran pocos días: con una semana alcanza
 
 
 # ─────────────────────────────────────────────────────────────── configuración
@@ -77,6 +78,25 @@ def leer_config() -> ConfigMP:
         comunas=[] if comunas.lower() == "todas" else
                 [c.strip() for c in comunas.split(",") if c.strip()] or list(ZONA_TALCA),
     )
+
+
+# ─────────────────────────────────────────────────────────────── entrega
+def entrega(fuente: str, datos: dict) -> tuple[str, str]:
+    """(plazo, dirección) de entrega según lo que trae la API.
+
+    Compra Ágil trae `entrega.plazo_entrega_dias`. Las licitaciones no traen el plazo
+    (está en las bases, en los adjuntos): se muestra la adjudicación estimada.
+    """
+    datos = datos or {}
+    if fuente == COMPRA_AGIL:
+        e = datos.get("entrega") or {}
+        dias = e.get("plazo_entrega_dias")
+        plazo = f"{dias} día{'s' if str(dias) != '1' else ''}" if dias not in (None, "") else ""
+        return plazo, e.get("direccion_entrega") or ""
+    f = datos.get("Fechas") or {}
+    adj = _fecha(f.get("FechaEstimadaAdjudicacion") or f.get("FechaAdjudicacion"))
+    plazo = f"Ver bases · adj. {adj:%d-%m-%Y}" if adj else ("Ver bases" if datos else "")
+    return plazo, datos.get("DireccionEntrega") or ""
 
 
 # ─────────────────────────────────────────────────────────────── guardado
@@ -124,6 +144,7 @@ class AlmacenDjango:
             "coincidencias": ", ".join(p.rstrip("*") for p in op.get("coincidencias") or [])[:255],
             "productos": (op.get("productos") or "")[:4000],
             "url": (op.get("url") or "")[:300],
+            "entrega": entrega(op["fuente"], op.get("datos"))[0][:60],
             "datos": json.dumps(op["datos"], ensure_ascii=False) if op.get("datos") else "",
             "ultima_vez": ahora,
         }
@@ -268,7 +289,7 @@ class Resumen:
         return " · ".join(partes) + f"  ({self.consultas} consultas a la API)"
 
 
-def revisar(config: ConfigMP | None = None, horas: float = 48, cliente: ClienteMP | None = None,
+def revisar(config: ConfigMP | None = None, horas: float = HORAS_COMPRA_AGIL, cliente: ClienteMP | None = None,
             almacen=None, filtro: Filtro | None = None, progreso=_nada) -> Resumen:
     """progreso(texto) se llama desde este hilo; quien lo pasa debe llevarlo a la pantalla."""
     """Revisa licitaciones y Compras Ágiles; un error en una no impide la otra."""
