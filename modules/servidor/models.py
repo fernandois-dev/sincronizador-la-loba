@@ -457,3 +457,59 @@ class MovimientoStock(models.Model):
         verbose_name = "Movimiento de Stock"
         verbose_name_plural = "Registro de Movimientos de Stock"
         ordering = ["-fecha", "-id"]
+
+
+class OportunidadMP(models.Model):
+    """
+    Licitación o Compra Ágil de Mercado Público que calzó con productos de ferretería
+    y con la zona de despacho (ver modules/mercado_publico). Se agrega en cada revisión;
+    las ya vistas no se vuelven a consultar a la API.
+    """
+    SEGUIMIENTO_NUEVA = "nueva"
+    SEGUIMIENTO_VISTA = "vista"
+    SEGUIMIENTO_POSTULAR = "postular"
+    SEGUIMIENTO_DESCARTADA = "descartada"
+    SEGUIMIENTO_FUERA = "fuera_region"   # fuera de la zona: se guarda solo para no reconsultarla
+
+    id = CustomAutoField(primary_key=True, verbose_name="ID", null=False, blank=False, editable=False)
+    seguimiento = CustomCharField(max_length=20, verbose_name="Seguimiento", default=SEGUIMIENTO_NUEVA,
+                                  column_width=110, is_sortable=True)
+    fuente = CustomCharField(max_length=20, verbose_name="Tipo", default="", column_width=110, is_sortable=True)
+    codigo = CustomCharField(max_length=40, verbose_name="Código", default="", column_width=150,
+                             is_sortable=True, is_searchable=True)
+    fecha_cierre = CustomDateTimeField(verbose_name="Cierre", null=True, blank=True, column_width=150,
+                                       is_sortable=True)
+    nombre = CustomCharField(max_length=500, verbose_name="Nombre", default="", column_width=380,
+                             is_sortable=True, is_searchable=True)
+    organismo = CustomCharField(max_length=255, verbose_name="Organismo", default="", blank=True,
+                                column_width=240, is_sortable=True, is_searchable=True)
+    comuna = CustomCharField(max_length=100, verbose_name="Comuna", default="", blank=True, column_width=130,
+                             is_sortable=True, is_searchable=True)
+    monto = CustomMoneyField(verbose_name="Monto", null=True, blank=True, column_width=120)
+    coincidencias = CustomCharField(max_length=255, verbose_name="Palabras", default="", blank=True,
+                                    column_width=170)
+    productos = CustomCharField(max_length=4000, verbose_name="Productos pedidos", default="", blank=True,
+                                column_width=320, is_searchable=True)
+    region = CustomCharField(max_length=100, verbose_name="Región", default="", blank=True, hidden=True)
+    moneda = CustomCharField(max_length=10, verbose_name="Moneda", default="", blank=True, hidden=True)
+    estado = CustomCharField(max_length=50, verbose_name="Estado MP", default="", blank=True, hidden=True)
+    url = CustomCharField(max_length=300, verbose_name="Ficha", default="", blank=True, hidden=True)
+    fecha_publicacion = CustomDateTimeField(verbose_name="Publicada", null=True, blank=True, hidden=True)
+    primera_vez = CustomDateTimeField(verbose_name="Encontrada", null=True, blank=True, column_width=150,
+                                      is_sortable=True)
+    ultima_vez = CustomDateTimeField(verbose_name="Última revisión", null=True, blank=True, hidden=True)
+    # respuesta completa de la API (JSON), para armar presupuestos sin volver a consultarla
+    datos = CustomCharField(max_length=200000, verbose_name="Datos API", default="", blank=True, hidden=True)
+
+    def __str__(self):
+        return f"{self.codigo} · {self.nombre}"
+
+    @property
+    def name(self):
+        return self.nombre
+
+    class Meta:
+        verbose_name = "Oportunidad Mercado Público"
+        verbose_name_plural = "Oportunidades Mercado Público"
+        ordering = ["fecha_cierre", "id"]
+        unique_together = ("fuente", "codigo")

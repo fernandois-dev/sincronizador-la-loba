@@ -137,6 +137,21 @@ class MenuData:
                 ],
             ),
             ControlGroup(
+                name="mercado_publico",
+                label="Mercado Público",
+                icon=ft.Icons.ACCOUNT_BALANCE,
+                selected_icon=ft.Icons.ACCOUNT_BALANCE_OUTLINED,
+                children=[
+                    ControlGroup(
+                        name="mercado_publico/oportunidades",
+                        label="Oportunidades",
+                        icon=ft.Icons.GAVEL,
+                        selected_icon=ft.Icons.GAVEL_OUTLINED,
+                        color=ft.Colors.INDIGO_400,
+                    ),
+                ],
+            ),
+            ControlGroup(
                 name="stock",
                 label="Stock",
                 icon=ft.Icons.STORAGE,
