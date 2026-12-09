@@ -32,6 +32,11 @@ _UNIDAD_TEXTO = {"litro": "litro", "galon": "galón", "unidad": "unidad", "kilo"
 
 ANCHO = 1160
 _BORDE_CAMPO = ft.OutlineInputBorder(border_radius=RADIO_BOTON)
+# Los tres campos de una línea (producto, cantidad, precio) comparten alto, relleno y letra,
+# con el rótulo arriba (no flotante) para que queden alineados arriba y abajo.
+ALTO_CAMPO = 44
+_CAMPO = dict(dense=True, height=ALTO_CAMPO, text_size=13, border=_BORDE_CAMPO,
+              content_padding=ft.Padding.symmetric(horizontal=12, vertical=12))
 COL_PEDIDO, COL_PRODUCTO, COL_CANT, COL_PRECIO, COL_SUBTOTAL = 240, 420, 95, 125, 120
 
 
@@ -244,18 +249,17 @@ class DialogoPresupuesto(ft.AlertDialog):
         n = linea["n"]
         texto_conf, color_conf = _CONFIANZA.get(linea.get("confianza", "baja"), _CONFIANZA["baja"])
         producto = ft.Dropdown(
-            value=str(linea["id"]) if linea.get("id") is not None else SIN_PRODUCTO, dense=True, text_size=13,
-            width=COL_PRODUCTO, menu_height=340, border=_BORDE_CAMPO,
+            value=str(linea["id"]) if linea.get("id") is not None else SIN_PRODUCTO, **_CAMPO,
+            width=COL_PRODUCTO, menu_height=340,
             options=[ft.DropdownOption(SIN_PRODUCTO, "— No cotizar esta línea —")] + [
                 ft.DropdownOption(str(o["id"]), f"{o['codigo'] or 's/c'} · {o['nombre']} · {_pesos(o['precio'])}")
                 for o in linea.get("opciones") or []],
             on_select=lambda e, n=n: self._cambiar_producto(n, e.control.value))
-        cantidad = ft.TextField(value=_cant(linea.get("cantidad")), label="Cantidad", dense=True, text_size=13,
-                                width=COL_CANT, text_align=ft.TextAlign.RIGHT, border=_BORDE_CAMPO,
+        cantidad = ft.TextField(value=_cant(linea.get("cantidad")), **_CAMPO, width=COL_CANT,
+                                text_align=ft.TextAlign.RIGHT,
                                 on_change=lambda e, n=n: self._cambiar_numero(n, "cantidad", e.control.value))
-        precio = ft.TextField(value=str(linea.get("precio") or 0), label="Precio unit.", prefix="$", dense=True,
-                              text_size=13, width=COL_PRECIO, text_align=ft.TextAlign.RIGHT,
-                              border=_BORDE_CAMPO, helper="con IVA" if self.con_iva else "neto",
+        precio = ft.TextField(value=str(linea.get("precio") or 0), prefix="$ ", **_CAMPO, width=COL_PRECIO,
+                              text_align=ft.TextAlign.RIGHT,
                               on_change=lambda e, n=n: self._cambiar_numero(n, "precio", e.control.value))
         subtotal = ft.Text("", size=16, weight=ft.FontWeight.BOLD, text_align=ft.TextAlign.RIGHT)
         nota = linea.get("nota") or ""
@@ -288,7 +292,9 @@ class DialogoPresupuesto(ft.AlertDialog):
                 numero, pedido,
                 ft.Icon(ft.Icons.EAST, size=18, color=ft.Colors.OUTLINE),
                 ft.Column([_etiqueta("Producto La Loba"), producto, conf], spacing=4, width=COL_PRODUCTO),
-                cantidad, precio,
+                ft.Column([_etiqueta("Cantidad"), cantidad], spacing=4, width=COL_CANT),
+                ft.Column([_etiqueta("Precio unit. · " + ("con IVA" if self.con_iva else "neto")), precio],
+                          spacing=4, width=COL_PRECIO),
                 ft.Column([_etiqueta("Subtotal"), subtotal], spacing=2, width=COL_SUBTOTAL,
                           horizontal_alignment=ft.CrossAxisAlignment.END),
             ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.START),
