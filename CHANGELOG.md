@@ -5,3 +5,5 @@
 
 ## [2025.09.22]
 - Se agrega ventana para enlistar ordenes de compras de odoo
+## [2026.12.09]
+- Mercado Público → Oportunidades: licitaciones y Compras Ágiles de ferretería en Talca y alrededores (API de ChileCompra, ticket en MP_TICKET). Revisar ahora (F5), detalle con productos pedidos, seguimiento nueva/vista/postular/descartada y contador en el menú.

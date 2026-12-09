@@ -1,0 +1,316 @@
+"""
+Mercado Público (modules/mercado_publico y la página Oportunidades).
+
+Sin red: las respuestas de la API se simulan con la forma de la documentación oficial
+y de consultas reales (9-dic-2026).
+"""
+import asyncio
+import io
+import json
+import urllib.error
+import urllib.parse
+from datetime import datetime, timedelta
+
+import pytest
+
+from modules.mercado_publico import revision
+from modules.mercado_publico.cliente import ClienteMP, ErrorMP
+from modules.mercado_publico.filtros import Filtro
+from modules.mercado_publico.zona import ZONA_TALCA, Zona, comunas_en
+
+
+# ─────────────────────────────────────────────────────────── API simulada
+class Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def falsa_api(rutas: dict, llamadas: list):
+    """rutas: {fragmento_de_url: dict | int(código HTTP)}; el primero que calce responde."""
+    def abrir(req, timeout=None):
+        url = req.full_url
+        llamadas.append((url, dict(req.header_items())))
+        for frag, resp in rutas.items():
+            if frag in url:
+                if isinstance(resp, int):
+                    raise urllib.error.HTTPError(url, resp, "err", {}, io.BytesIO(b"{}"))
+                return Resp(json.dumps(resp).encode())
+        raise AssertionError(f"URL no esperada: {url}")
+    return abrir
+
+
+def cliente(rutas, llamadas=None, **kw):
+    return ClienteMP("T", pausa=0, abrir=falsa_api(rutas, llamadas if llamadas is not None else []), **kw)
+
+
+def _lic(codigo, nombre, comuna, items=()):
+    return {"Listado": [{
+        "CodigoExterno": codigo, "Nombre": nombre, "Estado": "Publicada", "FechaCierre": None,
+        "Fechas": {"FechaCierre": "2099-12-20T15:00:00", "FechaPublicacion": "2026-12-01T10:00:00"},
+        "MontoEstimado": 2500000.0, "Moneda": "CLP",
+        "Comprador": {"NombreOrganismo": f"I. Municipalidad de {comuna}", "ComunaUnidad": comuna,
+                      "RegionUnidad": "Región del Maule"},
+        "Items": {"Listado": [{"NombreProducto": "Construcción de obras civiles", "Cantidad": c,
+                               "UnidadMedida": u, "Descripcion": d} for c, u, d in items]}}]}
+
+
+def _ca(codigo, nombre, direccion, productos=()):
+    return {"success": "OK", "payload": {
+        "codigo": codigo, "nombre": nombre, "descripcion": "",
+        "estado": {"glosa": "Publicada"}, "fechas": {"fecha_cierre": "2099-12-12T18:00:00Z"},
+        "presupuesto": {"moneda": "CLP", "monto_disponible_clp": 800000},
+        "entrega": {"direccion_entrega": direccion},
+        "institucion": {"organismo_comprador": "Servicio de Salud del Maule", "nombre_region": "Maule"},
+        "productos_solicitados": [{"nombre": n, "cantidad": c, "unidad_medida": "Unidad"} for n, c in productos]}}
+
+
+def _lista_ca(*codigos_nombres):
+    return {"success": "OK", "payload": {
+        "items": [{"codigo": c, "nombre": n} for c, n in codigos_nombres],
+        "paginacion": {"total_paginas": 1}}}
+
+
+class AlmacenMemoria:
+    def __init__(self):
+        self.ops = {}
+
+    def existe(self, fuente, codigo):
+        return (fuente, codigo) in self.ops
+
+    def guardar(self, op):
+        nueva = (op["fuente"], op["codigo"]) not in self.ops
+        self.ops[(op["fuente"], op["codigo"])] = op
+        return nueva
+
+
+# ─────────────────────────────────────────────────────────── filtro
+def test_filtro_casos_reales():
+    f = Filtro()
+    assert "pintur*" in f.coincidencias("Adquisición de PINTURAS")
+    assert f.coincidencias("Cañería de cobre")
+    assert f.coincidencias("Arriendo de herramientas") == []
+    assert f.coincidencias("Servicio de alimentación") == []
+    assert f.coincidencias("Servicio de Suministro de Pinturas para los inmuebles")
+    assert f.coincidencias("SERVICIO DE MANTENCIÓN DE INFRAESTRUCTURA ELÉCTRICA") == []
+    assert f.coincidencias("CONVENIO SUMINISTRO DE ARTICULOS DE FERRETERIA PARA HOSPITAL")
+    assert f.coincidencias("SUMINISTRO DE CLAVOS ENDOMEDULARES PLACAS Y TORNILLOS") == []
+    assert f.coincidencias("SUMINISTRO DE PALAS RASTRILLOS Y AZADONES")
+    assert f.coincidencias("Plan comunal Palena") == []
+    assert f.coincidencias("CAPACITACIÓN EN HERRAMIENTAS DE OFIMÁTICA") == []
+
+
+# ─────────────────────────────────────────────────────────── zona
+def test_zona_talca():
+    z = Zona(ZONA_TALCA)
+    assert z.evaluar("Talca") == "dentro"
+    assert z.evaluar("Curicó") == "fuera"
+    assert z.evaluar(None, "1 Norte 1990, Talca") == "dentro"
+    assert z.evaluar(None, "Linares") == "fuera"
+    assert z.evaluar(None, "Ilustre Municipalidad de Pencahue") == "dentro"
+    assert z.evaluar(None, "Bodega central") == "sin_comuna"
+    assert comunas_en("Servicio de Salud del Maule") == set()     # región, no la comuna
+    assert comunas_en("I. Municipalidad de Maule") == {"maule"}
+
+
+# ─────────────────────────────────────────────────────────── cliente
+def test_cliente_tickets_paginacion_y_errores(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    llamadas = []
+    mp = cliente({"estado=activas": {"Listado": []}}, llamadas)
+    mp.licitaciones_activas()
+    assert "ticket=T" in llamadas[0][0]                     # v1: ticket en la URL
+
+    paginas = []
+
+    def abrir(req, timeout=None):
+        n = int(urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)["numero_pagina"][0])
+        paginas.append((n, {k.lower(): v for k, v in req.header_items()}["ticket"]))
+        return Resp(json.dumps({"success": "OK", "payload": {
+            "items": [{"codigo": f"c{n}"}], "paginacion": {"total_paginas": 3}}}).encode())
+    assert [c["codigo"] for c in ClienteMP("T", pausa=0, abrir=abrir).compras_agiles()] == ["c1", "c2", "c3"]
+    assert paginas == [(1, "T"), (2, "T"), (3, "T")]          # v2: ticket en la cabecera
+
+    with pytest.raises(ErrorMP) as e:
+        list(cliente({"compra-agil": 403}).compras_agiles())
+    assert e.value.http == 403
+    llamadas = []
+    with pytest.raises(ErrorMP):
+        list(cliente({"compra-agil": 504}, llamadas, reintentos=2).compras_agiles())
+    assert len(llamadas) == 3                                  # 504 de la beta: reintenta
+    assert cliente({"compra-agil/NO": 404}).compra_agil("NO") is None
+
+    respuestas = [{"Codigo": 10500, "Mensaje": "peticiones simultáneas"}, {"Listado": [{"CodigoExterno": "X"}]}]
+    mp = ClienteMP("T", pausa=0, abrir=lambda req, timeout=None: Resp(json.dumps(respuestas.pop(0)).encode()))
+    assert len(mp.licitaciones_activas()) == 1                 # 10500: espera y repite
+
+
+# ─────────────────────────────────────────────────────────── revisión
+def test_licitaciones_por_comuna_y_sin_repetir_consultas():
+    activas = {"Listado": [{"CodigoExterno": c, "Nombre": n} for c, n in (
+        ("A-1", "Materiales de ferretería"), ("B-1", "Materiales de ferretería"),
+        ("C-1", "Adquisición de pinturas"), ("D-1", "Servicio de alimentación"))]}
+    llamadas = []
+    mp = cliente({"codigo=A-1": _lic("A-1", "Materiales de ferretería", "Talca",
+                                     [(40, "Galón", "Pintura látex blanca")]),
+                  "codigo=B-1": _lic("B-1", "Materiales de ferretería", "Curicó"),
+                  "codigo=C-1": _lic("C-1", "Adquisición de pinturas", "San Clemente"),
+                  "estado=activas": activas}, llamadas)
+    almacen = AlmacenMemoria()
+    nuevas = revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA))
+    assert [o["codigo"] for o in nuevas] == ["A-1", "C-1"]
+    assert "40 Galón Pintura látex blanca" in nuevas[0]["productos"]
+    assert nuevas[0]["fecha_cierre"] == "2099-12-20T15:00:00"
+    assert almacen.ops[("licitacion", "B-1")]["seguimiento"] == "fuera_region"
+    assert not any("D-1" in u for u, _ in llamadas)            # alimentación ni se consultó
+    llamadas.clear()
+    assert revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA)) == []
+    assert len(llamadas) == 1                                  # solo el listado
+
+
+def test_compras_agiles_por_comuna():
+    llamadas = []
+    mp = cliente({"compra-agil/X": _ca("X", "Candados y cerraduras", "1 Norte 1990, Talca", [("Candado 50 mm", 20)]),
+                  "compra-agil/Y": _ca("Y", "Candados y cerraduras", "Linares"),
+                  "compra-agil/Z": _ca("Z", "Candados y cerraduras", "Bodega"),
+                  "compra-agil?": _lista_ca(("X", "Candados y cerraduras"), ("Y", "Candados y cerraduras"),
+                                            ("Z", "Candados y cerraduras"), ("W", "Arriendo de buses"))},
+                 llamadas)
+    nuevas = revision.revisar_compras_agiles(mp, Filtro(), AlmacenMemoria(), [7], 24, Zona(ZONA_TALCA))
+    assert [(o["codigo"], o["comuna"]) for o in nuevas] == [("X", "Talca"), ("Z", "¿? revisar dirección")]
+    assert "20 Unidad Candado 50 mm" in nuevas[0]["productos"]
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)
+    assert q["region"] == ["7"] and q["estado"] == ["publicada"] and "publicado_desde" in q
+
+
+def test_leer_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("GESTOR_ROOT", str(tmp_path))
+    for k in ("MP_TICKET", "MP_COMUNAS", "MP_REGION"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(revision.ConfigMPError):
+        revision.leer_config()
+    (tmp_path / ".env").write_text("MP_TICKET=abc\n", encoding="utf-8")
+    c = revision.leer_config()
+    assert c.ticket == "abc" and c.regiones == [7] and "san clemente" in c.zona.comunas
+    (tmp_path / ".env").write_text("MP_TICKET=abc\nMP_COMUNAS=Talca, Molina\nMP_REGION=todas\n", encoding="utf-8")
+    c = revision.leer_config()
+    assert c.comunas == ["Talca", "Molina"] and c.regiones == []
+    monkeypatch.setenv("MP_COMUNAS", "todas")
+    assert revision.leer_config().zona is None
+
+
+def test_revisar_guarda_en_la_base_y_respeta_seguimiento():
+    from modules.servidor.models import OportunidadMP
+
+    OportunidadMP.objects.all().delete()
+    mp = cliente({"codigo=A-1": _lic("A-1", "Materiales de ferretería", "Talca", [(5, "Unidad", "Martillo")]),
+                  "estado=activas": {"Listado": [{"CodigoExterno": "A-1", "Nombre": "Materiales de ferretería"}]},
+                  "compra-agil": 504}, reintentos=0)
+    config = revision.ConfigMP(ticket="T")
+    r = revision.revisar(config, cliente=mp)
+    assert r.nuevas["licitacion"] == 1 and "compra_agil" in r.errores   # un error no frena lo demás
+    o = OportunidadMP.objects.get(codigo="A-1")
+    assert (o.comuna, o.monto, o.seguimiento) == ("Talca", 2500000, "nueva")
+    assert o.fecha_cierre == datetime(2099, 12, 20, 15, 0)
+    assert json.loads(o.datos)["CodigoExterno"] == "A-1"
+
+    o.seguimiento = "postular"
+    o.save()
+    revision.AlmacenDjango().guardar({"fuente": "licitacion", "codigo": "A-1", "nombre": "otro"})
+    o.refresh_from_db()
+    assert o.seguimiento == "postular" and o.nombre == "otro"
+    # la fecha de Compra Ágil viene en UTC: se guarda en hora de Chile
+    assert revision._fecha("2026-12-12T18:00:00Z") == datetime(2026, 12, 12, 15, 0)
+
+
+# ─────────────────────────────────────────────────────────── pantalla
+def _oportunidad(**kw):
+    from modules.servidor.models import OportunidadMP
+    base = dict(fuente="compra_agil", codigo="1-1-COT26", nombre="Candados y cerraduras bodega",
+                organismo="Hospital Regional de Talca", comuna="Talca", monto=800000,
+                fecha_cierre=datetime.now() + timedelta(days=3), productos="20 Unidad Candado 50 mm; 4 Unidad Cerradura",
+                url="https://example.invalid/ficha", primera_vez=datetime.now())
+    base.update(kw)
+    return OportunidadMP.objects.create(**base)
+
+
+def test_pantalla_oportunidades(monkeypatch, errores_log):
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+    from utilities import pendientes
+
+    OportunidadMP.objects.all().delete()
+    abierta = _oportunidad()
+    _oportunidad(codigo="2-2-COT26", fecha_cierre=datetime.now() - timedelta(days=1))      # cerrada
+    _oportunidad(codigo="3-3-COT26", seguimiento="fuera_region")
+    assert pendientes.oportunidades_mp() == 1
+
+    def revisar_falso(config, horas=48):
+        _oportunidad(codigo="4-4-COT26", nombre="Pinturas látex", fecha_cierre=datetime.now() + timedelta(hours=5))
+        r = revision.Resumen()
+        r.nuevas["compra_agil"] = 1
+        return r
+
+    monkeypatch.setattr(pagina_mp.revision, "leer_config", lambda: revision.ConfigMP(ticket="T"))
+    monkeypatch.setattr(pagina_mp.revision, "revisar", revisar_falso)
+    abiertas = []
+    monkeypatch.setattr(pagina_mp.servicios, "abrir_url", lambda page, url: abiertas.append(url))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        assert [o.codigo for o in pagina.get_queryset()] == ["1-1-COT26"]
+
+        await pagina.revisar_ahora.ahora(pagina)
+        await app.esperar()
+        assert [o.codigo for o in pagina.get_queryset()] == ["4-4-COT26", "1-1-COT26"]   # cierra antes
+
+        pagina.ver_detalle([abierta])
+        await app.esperar()
+        assert any(d.open for d in app.page._dialogs.controls), "no se abrió el detalle"
+        abierta.refresh_from_db()
+        assert abierta.seguimiento == "vista"
+
+        pagina.marcar([abierta], "descartada")
+        assert [o.codigo for o in pagina.get_queryset()] == ["4-4-COT26"]
+        pagina.toggle_todas()
+        assert {o.codigo for o in pagina.get_queryset()} == {"1-1-COT26", "2-2-COT26", "4-4-COT26"}
+
+        pagina.abrir_ficha([abierta])
+        assert abiertas == ["https://example.invalid/ficha"]
+
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+        assert problemas_en_controles(app.page) == []
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []
+
+
+def test_pantalla_sin_ticket_avisa(monkeypatch, errores_log):
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app
+
+    def sin_ticket():
+        raise revision.ConfigMPError("Falta MP_TICKET")
+
+    llamado = []
+    monkeypatch.setattr(pagina_mp.revision, "leer_config", sin_ticket)
+    monkeypatch.setattr(pagina_mp.revision, "revisar", lambda *a, **k: llamado.append(1))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        await pagina.revisar_ahora.ahora(pagina)
+        await app.terminar()
+        assert app.errores_envio == []
+
+    asyncio.run(prueba())
+    assert llamado == []

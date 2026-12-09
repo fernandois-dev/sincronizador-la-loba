@@ -51,6 +51,13 @@ def compras():
     return Comparativa.objects.filter(existe=True, cantidad_compra__gt=0).count()
 
 
+def oportunidades_mp():
+    """Oportunidades de Mercado Público nuevas (sin revisar) que siguen abiertas."""
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages.mercado_publico_page import vigentes
+    return vigentes().filter(seguimiento=OportunidadMP.SEGUIMIENTO_NUEVA).count()
+
+
 # ruta del menú → función que cuenta
 POR_RUTA = {
     "sincronizacion/precio": precios,
@@ -60,6 +67,7 @@ POR_RUTA = {
     "sincronizacion/abastecimiento": rutas_abastecimiento,
     "sincronizacion/proveedores": proveedores,
     "compras/orden_compra": compras,
+    "mercado_publico/oportunidades": oportunidades_mp,
 }
 
 
