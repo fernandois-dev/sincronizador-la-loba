@@ -15,7 +15,9 @@ import flet as ft
 from components.custom_buttons import boton_cargar_datos
 from components.loading import Loading
 from logger_config import get_logger
+from modules.mercado_publico import presupuesto as pres
 from modules.mercado_publico import revision
+from modules.servidor.components import presupuesto_mp
 from modules.servidor.models import OportunidadMP
 from pages.generic_page import GenericPage
 from utilities import pendientes, servicios
@@ -101,6 +103,8 @@ class MercadoPublicoPage(GenericPage):
 
     def build_custom_actions(self):
         return [
+            {"text": "Armar presupuesto", "icon": ft.Icons.REQUEST_QUOTE,
+             "function": lambda seleccion: self.armar_presupuesto(seleccion)},
             {"text": "Ver detalle", "icon": ft.Icons.PREVIEW,
              "function": lambda seleccion: self.ver_detalle(seleccion)},
             {"text": "Abrir en Mercado Público", "icon": ft.Icons.OPEN_IN_NEW,
@@ -159,6 +163,46 @@ class MercadoPublicoPage(GenericPage):
         abrir_unico(self.page, ft.SnackBar(
             ft.Text(resumen.texto()), duration=10000,
             bgcolor=ft.Colors.ERROR if resumen.errores and not resumen.total else None))
+
+    # ── presupuesto ──
+    def armar_presupuesto(self, seleccion):
+        """Abre el presupuesto guardado; si no hay, lo arma (búsqueda + IA + Odoo)."""
+        if not seleccion:
+            return
+        o = OportunidadMP.objects.get(id=seleccion[0].id)
+        try:
+            guardado = json.loads(o.presupuesto) if o.presupuesto else None
+        except ValueError:
+            guardado = None
+        if guardado:
+            self._abrir_presupuesto(o, guardado)
+        else:
+            self._armar(o)
+
+    @tarea_async
+    async def _armar(self, o):
+        self.loading.show(f"Buscando en el catálogo los productos pedidos en {o.codigo}...")
+        try:
+            borrador = await asyncio.to_thread(pres.armar, o)
+            o.presupuesto = json.dumps(borrador, ensure_ascii=False)
+            await asyncio.to_thread(o.save, update_fields=["presupuesto"])
+        except Exception as e:  # noqa: BLE001
+            logger.error("Error al armar el presupuesto de %s.", o.codigo, exc_info=True)
+            self.loading.hide()
+            abrir_unico(self.page, ft.SnackBar(ft.Text(f"No se pudo armar el presupuesto: {e}"),
+                                               bgcolor=ft.Colors.ERROR))
+            return
+        self.loading.hide()
+        self._marcar_vistas([o])
+        self._abrir_presupuesto(o, borrador)
+
+    def _abrir_presupuesto(self, o, borrador):
+        def guardar(p):
+            o.presupuesto = json.dumps(p, ensure_ascii=False)
+            o.save(update_fields=["presupuesto"])
+            abrir_unico(self.page, ft.SnackBar(ft.Text(f"Presupuesto de {o.codigo} guardado")))
+
+        presupuesto_mp.abrir(self.page, o, borrador, guardar, lambda: self._armar(o))
 
     # ── seguimiento ──
     def marcar(self, seleccion, seguimiento):

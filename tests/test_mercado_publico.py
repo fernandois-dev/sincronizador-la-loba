@@ -360,3 +360,139 @@ def test_pantalla_sin_ticket_avisa(monkeypatch, errores_log):
 
     asyncio.run(prueba())
     assert llamado == []
+
+
+# ─────────────────────────────────────────────────────────── presupuesto
+from types import SimpleNamespace
+
+from modules.mercado_publico import presupuesto as pres
+
+CATALOGO = {
+    "diluyente": [(101, "DILUYENTE SINTETICO 1 GL", "DIL-1GL", 8990), (102, "DILUYENTE SINTETICO 1/4 GL", "DIL-025", 2990)],
+    "candado": [(201, "CANDADO BRONCE 50 MM", "CAN-50", 6990), (202, "CANDADO BRONCE 40 MM", "CAN-40", 4990)],
+    "brocha": [],
+}
+
+
+def buscar_falso(texto, limite):
+    clave = next((k for k in CATALOGO if k in texto.lower()), None)
+    cands = [SimpleNamespace(id=i, nombre=n, codigo=c, precio=p, similitud=0.8)
+             for i, n, c, p in CATALOGO.get(clave, [])]
+    return SimpleNamespace(candidatos=cands[:limite], relevancia_baja=not cands)
+
+
+def respuesta_ia(lineas):
+    def completar(mensajes):
+        return SimpleNamespace(content="```json\n" + json.dumps({"lineas": lineas}) + "\n```"), None
+    return completar
+
+
+DATOS_CA = {"productos_solicitados": [
+    {"nombre": "Diluyente para pintura", "descripcion": "Diluyente sintético", "cantidad": 300, "unidad_medida": "Litro"},
+    {"nombre": "Candado 50 mm", "descripcion": "", "cantidad": 20, "unidad_medida": "Unidad"},
+    {"nombre": "Brocha 2 pulgadas", "descripcion": "", "cantidad": 10, "unidad_medida": "Unidad"}]}
+
+
+def leer_falso(ids):
+    stock = {101: 40, 102: 5, 201: 25, 202: 0}
+    return [{"id": i, "qty_available": stock.get(i, 0), "list_price": {101: 9490}.get(i, None)} for i in ids]
+
+
+def test_lineas_pedidas():
+    ca = pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA)
+    assert [(l["n"], l["cantidad"], l["unidad"]) for l in ca] == [(1, 300, "Litro"), (2, 20, "Unidad"), (3, 10, "Unidad")]
+    assert ca[0]["pedido"] == "Diluyente para pintura. Diluyente sintético"
+    lic = pres.lineas_pedidas(revision.LICITACION, {"Items": {"Listado": [
+        {"NombreProducto": "Construcción de obras civiles", "Descripcion": "Pintura látex blanca", "Cantidad": "40",
+         "UnidadMedida": "Galón"}]}})
+    assert lic[0]["pedido"] == "Pintura látex blanca" and lic[0]["cantidad"] == 40
+    assert pres.lineas_pedidas(revision.LICITACION, {}) == []
+
+
+def test_ia_elige_convierte_y_se_valida():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    assert [len(l["opciones"]) for l in lineas] == [2, 2, 0] and lineas[2]["relevancia_baja"]
+    pres.elegir_con_ia(lineas, respuesta_ia([
+        {"n": 1, "id": 101, "cantidad": 80, "confianza": "alta", "nota": "300 L = 80 galones"},
+        {"n": 2, "id": 999, "cantidad": 20, "confianza": "alta", "nota": ""},      # id inventado
+    ]))
+    assert (lineas[0]["id"], lineas[0]["cantidad"], lineas[0]["cantidad_pedida"], lineas[0]["origen"]) == (101, 80, 300, "ia")
+    assert lineas[1]["id"] == 201 and lineas[1]["confianza"] == "baja" and "no estaba" in lineas[1]["nota"]
+    assert lineas[2]["id"] is None                                            # sin candidatos
+
+
+def test_si_la_ia_falla_queda_la_busqueda():
+    def falla(mensajes):
+        raise RuntimeError("sin red")
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    _, aviso = pres.elegir_con_ia(lineas, falla)
+    assert "falló" in aviso
+    assert [(l["id"], l["origen"], l["confianza"]) for l in lineas] == [
+        (101, "busqueda", "baja"), (201, "busqueda", "baja"), (None, "busqueda", "baja")]
+
+
+def test_odoo_totales_faltantes_y_tabla():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    pres.elegir_con_ia(lineas, respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"},
+                                             {"n": 2, "id": 201, "cantidad": 20, "confianza": "alta"}]))
+    assert pres.completar_odoo(lineas, leer_falso) == ""
+    assert lineas[0]["precio"] == 9490                     # precio en vivo de Odoo
+    assert lineas[1]["precio"] == 6990                     # sin precio en Odoo: el del catálogo
+    assert pres.faltan(lineas[0]) == 40 and pres.faltan(lineas[1]) == 0
+    p = {"lineas": lineas, "precios_con_iva": True}
+    total = 80 * 9490 + 20 * 6990
+    assert pres.totales(p) == {"neto": round(total / 1.19), "iva": total - round(total / 1.19), "total": total}
+    p["precios_con_iva"] = False
+    assert pres.totales(p)["total"] == total + round(total * 0.19)
+    tabla = pres.como_tabla(p)
+    assert "DIL-1GL\tDILUYENTE SINTETICO 1 GL\t80\t9490\t759200\t40\t40" in tabla
+    assert "(sin producto)" in tabla
+
+    def odoo_caido(ids):
+        raise ConnectionError("sin conexión")
+    assert "No se pudo consultar Odoo" in pres.completar_odoo(lineas, odoo_caido)
+    assert pres.faltan(lineas[0]) == 0                    # sin dato de stock no se inventa faltante
+
+
+def test_pantalla_armar_presupuesto(monkeypatch, errores_log):
+    from modules.servidor.components.presupuesto_mp import DialogoPresupuesto
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    OportunidadMP.objects.all().delete()
+    o = _oportunidad(datos=json.dumps(DATOS_CA), monto=500000)
+    real = pres.armar
+    monkeypatch.setattr(pagina_mp.pres, "armar", lambda op: real(
+        op, buscar=buscar_falso, leer=leer_falso,
+        completar=respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta", "nota": "300 L = 80 GL"}])))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        pagina.armar_presupuesto([o])
+        await app.esperar(0.5)
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        assert problemas_en_controles(app.page) == []
+        assert "te pasas" in dlg.txt_totales.controls[-1].value            # 80 × 9.490 > 500.000
+
+        dlg._cambiar_numero(1, "cantidad", "50")
+        dlg._cambiar_producto(2, "-")                                      # 50 × 9.490 = 474.500
+        assert "quedan" in dlg.txt_totales.controls[-1].value
+        dlg._guardar()
+        await app.esperar()
+        guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
+        assert guardado["lineas"][0]["cantidad"] == 50
+
+        pagina.armar_presupuesto([o])                                      # reabre el guardado
+        await app.esperar()
+        dlg2 = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        assert dlg2.p["lineas"][0]["cantidad"] == 50
+
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []

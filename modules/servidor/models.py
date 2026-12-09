@@ -502,6 +502,9 @@ class OportunidadMP(models.Model):
     ultima_vez = CustomDateTimeField(verbose_name="Última revisión", null=True, blank=True, hidden=True)
     # respuesta completa de la API (JSON), para armar presupuestos sin volver a consultarla
     datos = CustomCharField(max_length=200000, verbose_name="Datos API", default="", blank=True, hidden=True)
+    # borrador de presupuesto (JSON de modules/mercado_publico/presupuesto.py), editable en la pantalla
+    presupuesto = CustomCharField(max_length=200000, verbose_name="Presupuesto", default="", blank=True,
+                                  hidden=True)
 
     def __str__(self):
         return f"{self.codigo} · {self.nombre}"
