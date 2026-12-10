@@ -46,7 +46,8 @@ def test_planillas_se_abren_una_vez_aunque_se_pidan_mientras_se_precalientan(mon
     assert gs._get_workbook("workbook") == "libro-workbook"
     assert time.perf_counter() - inicio < 1.0
     hilo.join()
-    assert sorted(aperturas) == sorted(gs._SHEETS)          # cada una una sola vez
+    # cada una una sola vez; las de _SOLO_AL_USAR (caja) se abren recién al entrar a su pantalla
+    assert sorted(aperturas) == sorted(set(gs._SHEETS) - gs._SOLO_AL_USAR)
 
 
 def test_migraciones_solo_al_cambiar_de_version(monkeypatch, tmp_path):

@@ -37,6 +37,7 @@ from modules.servidor.pages.log_page import LogPage
 from modules.servidor.pages.server_config_page import ServerConfigPage
 from modules.servidor.pages.mercado_libre_page import MercadoLibrePage
 from modules.servidor.pages.mercado_publico_page import MercadoPublicoPage
+from modules.servidor.pages.cuadre_caja_page import CuadreCajaPage
 
 
 routes = {
@@ -70,4 +71,5 @@ routes = {
     "/sistema/configuracion": ServerConfigPage,
     "/mercado_libre/productos": MercadoLibrePage,
     "/mercado_publico/oportunidades": MercadoPublicoPage,
+    "/caja/cuadre": CuadreCajaPage,
 }

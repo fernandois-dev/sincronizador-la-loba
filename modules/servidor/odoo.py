@@ -1726,6 +1726,29 @@ class OdooService:
         ]
 
     @staticmethod
+    def get_ventas_dia(fecha: date) -> dict:
+        """
+        Total y cantidad de órdenes de venta (sale.order confirmadas) de un día de Chile.
+        Para el cuadre de caja. Retorna {"total": float, "ventas": int}.
+        """
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+
+        tz = ZoneInfo("America/Santiago")
+        tz_utc = ZoneInfo("UTC")
+        inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=tz)
+        fin = inicio + timedelta(days=1)
+        formato = "%Y-%m-%d %H:%M:%S"
+        ordenes = models.execute_kw(
+            db, uid, password, "sale.order", "search_read",
+            [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+              ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
+              ["state", "in", ["sale", "done"]]]],
+            {"fields": ["amount_total"]},
+        )
+        return {"total": sum(o["amount_total"] for o in ordenes), "ventas": len(ordenes)}
+
+    @staticmethod
     def get_movimientos_producto(producto_nombre, limit=25):
         """
         Obtiene los últimos movimientos de stock completados para un producto dado su nombre.
