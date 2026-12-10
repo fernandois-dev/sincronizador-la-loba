@@ -3,7 +3,7 @@ Pantalla "Caja · Cuadre de caja": compara la planilla de caja del día con Odoo
 
 Lo principal es la comparación: Planilla y Odoo muestran lo mismo (total y número de ventas)
 y abajo va la diferencia (planilla − Odoo). El detalle de la planilla (Ferretería, Frenos,
-efectivo y Klap por empresa) queda plegado bajo "Ver detalle". Odoo todavía no separa
+efectivo, transferencia y Klap por empresa) queda plegado bajo "Ver detalle". Odoo todavía no separa
 Ferretería de Frenos; cuando lo haga, se compara también por empresa.
 """
 import asyncio
@@ -183,6 +183,8 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                 linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
                 linea_detalle("Efectivo", res.efectivo, _contra_cierre(res.efectivo, res.efectivo_contado,
                                                                         "contado")),
+                linea_detalle("Transferencia", res.transferencia,
+                              ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
                 linea_detalle("Klap Ferretería", fer.klap,
                               f"{ventas(fer.ventas_klap)} · "
                               + _contra_cierre(fer.klap, res.cierre_klap_ferreteria, "cierre")),
