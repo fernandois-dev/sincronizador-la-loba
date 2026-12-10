@@ -199,6 +199,46 @@ def completar_odoo(lineas: list[dict], leer=None) -> str:
     return aviso
 
 
+# ─────────────────────────────────────────────────────────── búsqueda manual
+def buscar_producto(texto: str, limite: int = 8, buscar=None, leer=None, ultimas_compras=None,
+                    productos=None) -> tuple[list[dict], str]:
+    """Cuando la IA no propuso el producto: busca por código de referencia (exacto, código de
+    barras o comienzo del código) y completa con la búsqueda híbrida por nombre.
+    Devuelve (opciones con stock/precio/costo en vivo, aviso)."""
+    texto = (texto or "").strip()
+    if not texto:
+        return [], ""
+    if productos is None:
+        from django.db.models import Q
+        from modules.servidor.models import OdooProducto
+        activos = OdooProducto.objects.filter(activo=True)
+        productos = list(activos.filter(Q(default_code__iexact=texto) | Q(barcode=texto))[:limite]) or \
+            list(activos.filter(default_code__istartswith=texto).order_by("default_code")[:limite])
+    opciones = [{"id": p.id, "nombre": p.name, "codigo": p.default_code or "", "precio": float(p.list_price or 0),
+                 "similitud": 1.0} for p in productos]
+    if len(opciones) < limite:
+        if buscar is None:
+            from modules.ia import rag
+            buscar = rag.catalogo().buscar
+        ya = {o["id"] for o in opciones}
+        for c in buscar(texto, limite).candidatos:
+            if c.id not in ya:
+                opciones.append({"id": c.id, "nombre": c.nombre, "codigo": c.codigo, "precio": c.precio,
+                                 "similitud": c.similitud})
+    opciones = opciones[:limite]
+    envoltorio = [{"opciones": opciones}]
+    avisos = [completar_odoo(envoltorio, leer), completar_costos(envoltorio, ultimas_compras)]
+    return opciones, " ".join(a for a in avisos if a)
+
+
+def usar_opcion(linea: dict, nueva: dict) -> None:
+    """Agrega `nueva` a las opciones de la línea (primera, sin duplicar) y la deja elegida."""
+    linea["opciones"] = [nueva] + [o for o in linea.get("opciones") or [] if o["id"] != nueva["id"]]
+    linea["id"] = nueva["id"]
+    linea["precio"] = int(round(nueva.get("precio") or 0))
+    linea.update({"origen": "manual", "confianza": "alta", "nota": "Elegido a mano."})
+
+
 # ─────────────────────────────────────────────────────────── todo junto
 def precios_con_iva() -> bool:
     """MP_PRECIOS_CON_IVA en .env (1 por defecto: el precio de venta de Odoo incluye IVA)."""

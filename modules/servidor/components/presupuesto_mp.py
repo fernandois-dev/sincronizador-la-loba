@@ -136,6 +136,7 @@ class DialogoPresupuesto(ft.AlertDialog):
         self.al_guardar = al_guardar
         self.al_rearmar = al_rearmar
         self.buscar_referencias = buscar_referencias or pres.referencias
+        self.buscar_producto = pres.buscar_producto
         self.modal = True
         self.content_padding = ft.Padding.only(left=24, right=24, top=20, bottom=8)
         self.actions_padding = ft.Padding.only(left=20, right=20, bottom=16, top=4)
@@ -250,10 +251,7 @@ class DialogoPresupuesto(ft.AlertDialog):
         texto_conf, color_conf = _CONFIANZA.get(linea.get("confianza", "baja"), _CONFIANZA["baja"])
         producto = ft.Dropdown(
             value=str(linea["id"]) if linea.get("id") is not None else SIN_PRODUCTO, **_CAMPO,
-            width=COL_PRODUCTO, menu_height=340,
-            options=[ft.DropdownOption(SIN_PRODUCTO, "— No cotizar esta línea —")] + [
-                ft.DropdownOption(str(o["id"]), f"{o['codigo'] or 's/c'} · {o['nombre']} · {_pesos(o['precio'])}")
-                for o in linea.get("opciones") or []],
+            width=COL_PRODUCTO, menu_height=340, options=self._opciones_dropdown(linea),
             on_select=lambda e, n=n: self._cambiar_producto(n, e.control.value))
         cantidad = ft.TextField(value=_cant(linea.get("cantidad")), **_CAMPO, width=COL_CANT,
                                 text_align=ft.TextAlign.RIGHT,
@@ -262,17 +260,12 @@ class DialogoPresupuesto(ft.AlertDialog):
                               text_align=ft.TextAlign.RIGHT,
                               on_change=lambda e, n=n: self._cambiar_numero(n, "precio", e.control.value))
         subtotal = ft.Text("", size=16, weight=ft.FontWeight.BOLD, text_align=ft.TextAlign.RIGHT)
-        nota = linea.get("nota") or ""
-        conf = ft.Row([
-            _chip(texto_conf, color_conf, ft.Icons.AUTO_AWESOME if linea.get("origen") == "ia" else ft.Icons.SEARCH,
-                  "Elegido por la IA" if linea.get("origen") == "ia" else
-                  "Elegido a mano" if linea.get("origen") == "manual" else "Primer resultado de la búsqueda"),
-            *([ft.Text(nota, size=12, italic=True, color=TENUE, selectable=True, expand=True)] if nota else []),
-        ], spacing=6)
+        conf = ft.Row(self._conf(linea), spacing=6)
         pildoras = ft.Row([], spacing=6, wrap=True, run_spacing=6)
         ofertas = ft.Container(visible=False)
+        busqueda = self._panel_busqueda(n)
         self._filas[n] = {"subtotal": subtotal, "precio": precio, "cantidad": cantidad, "pildoras": pildoras,
-                          "ofertas": ofertas, "producto": producto}
+                          "ofertas": ofertas, "producto": producto, "conf": conf, **busqueda}
         self._refrescar_fila(n)
 
         # El color de la confianza va en el número y en el borde de la tarjeta (una franja lateral
@@ -280,6 +273,7 @@ class DialogoPresupuesto(ft.AlertDialog):
         numero = ft.Container(ft.Text(str(n), size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
                               width=26, height=26, border_radius=13, bgcolor=color_conf,
                               alignment=ft.Alignment.CENTER, tooltip=f"Confianza: {texto_conf}")
+        self._filas[n]["numero"] = numero
         pedido = ft.Column([
             _etiqueta("Pedido"),
             ft.Text(f"{_cant(linea.get('cantidad_pedida', linea['cantidad']))} {linea['unidad']}".strip(), size=15,
@@ -298,13 +292,122 @@ class DialogoPresupuesto(ft.AlertDialog):
                 ft.Column([_etiqueta("Subtotal"), subtotal], spacing=2, width=COL_SUBTOTAL,
                           horizontal_alignment=ft.CrossAxisAlignment.END),
             ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.START),
+            self._filas[n]["panel_busqueda"],
             ft.Container(pildoras, padding=ft.Padding.only(left=38)),
             ofertas,
         ], spacing=10)
-        return ft.Container(
+        tarjeta = ft.Container(
             cuerpo, padding=ft.Padding.only(left=12, right=14, top=12, bottom=12),
             border_radius=RADIO_TARJETA, bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.Border.all(1.5, ft.Colors.with_opacity(0.45, color_conf)))
+        self._filas[n]["tarjeta"] = tarjeta
+        return tarjeta
+
+    def _opciones_dropdown(self, linea):
+        return [ft.DropdownOption(SIN_PRODUCTO, "— No cotizar esta línea —")] + [
+            ft.DropdownOption(str(o["id"]), f"{o['codigo'] or 's/c'} · {o['nombre']} · {_pesos(o['precio'])}")
+            for o in linea.get("opciones") or []]
+
+    def _conf(self, linea):
+        """Chip de confianza + nota + enlace para buscar otro producto."""
+        n = linea["n"]
+        texto_conf, color_conf = _CONFIANZA.get(linea.get("confianza", "baja"), _CONFIANZA["baja"])
+        nota = linea.get("nota") or ""
+        return [
+            _chip(texto_conf, color_conf, ft.Icons.AUTO_AWESOME if linea.get("origen") == "ia" else
+                  ft.Icons.TOUCH_APP if linea.get("origen") == "manual" else ft.Icons.SEARCH,
+                  "Elegido por la IA" if linea.get("origen") == "ia" else
+                  "Elegido a mano" if linea.get("origen") == "manual" else "Primer resultado de la búsqueda"),
+            *([ft.Text(nota, size=12, italic=True, color=TENUE, selectable=True, expand=True)] if nota
+              else [ft.Container(expand=True)]),
+            _accion("Buscar otro", lambda e, n=n: self._abrir_busqueda(n), icono=ft.Icons.MANAGE_SEARCH,
+                    tooltip="¿No está el producto? Búscalo por código de referencia o por nombre"),
+        ]
+
+    # ── búsqueda manual de producto ──
+    def _panel_busqueda(self, n):
+        campo = ft.TextField(hint_text="Código de referencia, código de barras o nombre", **_CAMPO, expand=True,
+                             prefix_icon=ft.Icons.SEARCH, autofocus=True,
+                             on_submit=lambda e, n=n: self._page.run_task(self._buscar, n, e.control.value))
+        cargando = ft.ProgressRing(width=18, height=18, stroke_width=2, visible=False)
+        resultados = ft.Column([], spacing=2)
+        panel = ft.Container(
+            ft.Column([
+                ft.Row([campo,
+                        ft.FilledTonalButton("Buscar", icon=ft.Icons.SEARCH, height=ALTO_CAMPO,
+                                             on_click=lambda e, n=n: self._page.run_task(self._buscar, n, campo.value)),
+                        cargando,
+                        ft.IconButton(ft.Icons.CLOSE, tooltip="Cerrar búsqueda",
+                                      on_click=lambda e, n=n: self._abrir_busqueda(n))],
+                       spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                resultados,
+            ], spacing=8),
+            visible=False, padding=12, margin=ft.Margin.only(left=38), border_radius=RADIO_BOTON,
+            bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.PRIMARY),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.25, ft.Colors.PRIMARY)))
+        return {"panel_busqueda": panel, "campo_busqueda": campo, "resultados": resultados,
+                "cargando_busqueda": cargando}
+
+    def _abrir_busqueda(self, n):
+        f = self._filas[n]
+        f["panel_busqueda"].visible = not f["panel_busqueda"].visible
+        if en_pagina(f["panel_busqueda"]):
+            f["panel_busqueda"].update()
+
+    async def _buscar(self, n, texto):
+        f = self._filas[n]
+        if not (texto or "").strip():
+            return
+        f["cargando_busqueda"].visible = True
+        f["resultados"].controls = [ft.Text(f"Buscando “{texto.strip()}”...", size=12, color=TENUE)]
+        for c in (f["cargando_busqueda"], f["resultados"]):
+            if en_pagina(c):
+                c.update()
+        try:
+            opciones, aviso = await asyncio.to_thread(self.buscar_producto, texto)
+        except Exception as e:  # noqa: BLE001
+            opciones, aviso = [], f"No se pudo buscar: {e}"
+        filas = []
+        for o in opciones:
+            stock = o.get("stock")
+            filas.append(ft.Container(ft.Row([
+                ft.Text(o["codigo"] or "s/c", size=12, weight=ft.FontWeight.BOLD, width=130, selectable=True),
+                ft.Text(o["nombre"], size=12, expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                        tooltip=o["nombre"]),
+                ft.Text(_pesos(o["precio"]), size=12, width=80, text_align=ft.TextAlign.RIGHT),
+                ft.Text("stock sin dato" if stock is None else f"stock {_cant(stock)}", size=12, width=100,
+                        color=TENUE if stock is None else OK if stock > 0 else MAL),
+                ft.Text(f"costo {_pesos(o['costo'])}" if o.get("costo") else "", size=12, width=110, color=TENUE),
+                _accion("Usar", lambda e, n=n, o=o: self._usar(n, o), icono=ft.Icons.CHECK),
+            ], spacing=10), padding=ft.Padding.symmetric(horizontal=8, vertical=2), border_radius=RADIO_BOTON,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOW))
+        if not filas:
+            filas = [ft.Text("Sin resultados. Prueba con otra parte del código o con el nombre.", size=12,
+                             color=TENUE)]
+        if aviso:
+            filas.append(ft.Text(aviso, size=12, color=ATENCION))
+        f["resultados"].controls = filas
+        f["cargando_busqueda"].visible = False
+        for c in (f["cargando_busqueda"], f["resultados"]):
+            if en_pagina(c):
+                c.update()
+
+    def _usar(self, n, opcion):
+        linea, f = self._linea(n), self._filas[n]
+        pres.usar_opcion(linea, opcion)
+        f["producto"].options = self._opciones_dropdown(linea)
+        f["producto"].value = str(linea["id"])
+        f["precio"].value = str(linea["precio"])
+        f["conf"].controls = self._conf(linea)
+        _, color = _CONFIANZA["alta"]
+        f["numero"].bgcolor = color
+        f["tarjeta"].border = ft.Border.all(1.5, ft.Colors.with_opacity(0.45, color))
+        f["panel_busqueda"].visible = False
+        for c in (f["producto"], f["precio"], f["conf"], f["numero"], f["tarjeta"], f["panel_busqueda"]):
+            if en_pagina(c):
+                c.update()
+        self._refrescar_fila(n)
+        self._actualizar_totales(actualizar=True)
 
     # ── píldoras de referencia ──
     def _pildoras(self, n):
