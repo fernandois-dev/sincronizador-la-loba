@@ -73,7 +73,11 @@ _CLAVES_GOOGLE = {
     "workbook_table_base":        "tabla_base",
     "workbook_correlativos":      "correlativos",
     "workbook_conteo":            "conteo",
+    "workbook_caja":              "caja",       # planilla de ventas diarias (cuadre de caja)
 }
+
+# Se abren solo al usarlas (no en el precalentamiento del arranque)
+_SOLO_AL_USAR = {"workbook_caja"}
 
 
 def _config_google(seccion: str = "GOOGLE") -> dict:
@@ -160,6 +164,8 @@ def _hay_credenciales() -> bool:
 
 def _precalentar():
     for nombre in _SHEETS:
+        if nombre in _SOLO_AL_USAR:
+            continue
         try:
             _get_workbook(nombre)
         except Exception:

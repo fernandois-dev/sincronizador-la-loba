@@ -7,3 +7,5 @@
 - Se agrega ventana para enlistar ordenes de compras de odoo
 ## [2026.12.09]
 - Mercado Público → Oportunidades: licitaciones y Compras Ágiles de ferretería en Talca y alrededores (API de ChileCompra, ticket en MP_TICKET). Revisar ahora (F5), detalle con productos pedidos, seguimiento nueva/vista/postular/descartada y contador en el menú.
+## [2026.12.10]
+- Caja → Cuadre de caja: resumen del día de la planilla "Caja La Loba - Ventas diarias" (pestaña dd-mm-aa): total general, Ferretería, Frenos, cantidad de ventas, Klap por empresa (monto y cantidad, con el cierre de lote anotado), efectivo y transferencias; y total y cantidad de ventas de Odoo con la diferencia. ID de la planilla en `server_settings.cfg [GOOGLE] caja`.

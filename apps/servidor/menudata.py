@@ -38,6 +38,21 @@ class MenuData:
                 selected_icon=ft.Icons.HOME_OUTLINED,
             ),
             ControlGroup(
+                name="caja",
+                label="Caja",
+                icon=ft.Icons.POINT_OF_SALE,
+                selected_icon=ft.Icons.POINT_OF_SALE_OUTLINED,
+                children=[
+                    ControlGroup(
+                        name="caja/cuadre",
+                        label="Cuadre de caja",
+                        icon=ft.Icons.FACT_CHECK,
+                        selected_icon=ft.Icons.FACT_CHECK_OUTLINED,
+                        color=ft.Colors.GREEN_800,
+                    ),
+                ],
+            ),
+            ControlGroup(
                 name="codigos_de_barra",
                 label="Codigos de Barra",
                 icon=ft.Icons.PRINT,
