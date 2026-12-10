@@ -74,6 +74,7 @@ def _textos(c, acc):
 
 
 def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
+    """Planilla y Odoo con total y número de ventas, la diferencia abajo y el detalle plegado."""
     from modules.caja import planilla
     from modules.servidor.odoo import OdooService
 
@@ -90,16 +91,50 @@ def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
         pagina = app.page.controls[0].control_page.content
         for _ in range(30):
             await app.esperar(0.1)
-            if "Total Odoo" in _textos(pagina, []):
+            if any(t.startswith("Diferencia") for t in _textos(pagina, [])):
                 break
         vistos = _textos(pagina, [])
-        for esperado in ("$51.000", "$45.000", "$10.000", "$6.000", "contado: $5.000", "cierre: $10.000", "Klap Ferretería", "Klap Frenos",
-                         "Cantidad de ventas Odoo", "Diferencia total", "+1", "cierre: sin anotar"):
-            assert esperado in " | ".join(vistos), (esperado, vistos)
-        assert any("3 ventas" == t for t in vistos), vistos
+        texto = " | ".join(vistos)
+        # Planilla: $51.000 en 3 ventas; Odoo: $45.000 en 2; diferencia $6.000 y +1 venta
+        for esperado in ("Planilla de caja", "$51.000", "3 ventas", "Odoo", "$45.000", "2 ventas",
+                         "Diferencia (planilla − Odoo)", "$6.000", "+1", "La planilla tiene 1 venta más"):
+            assert esperado in texto, (esperado, vistos)
+        # detalle: Ferretería, Frenos, efectivo y Klap por empresa, plegado al entrar
+        assert pagina.detalle.visible is False
+        for esperado in ("Ferretería", "Frenos", "Efectivo", "Klap Ferretería", "Klap Frenos",
+                         "contado: $5.000", "1 venta · cierre: $10.000", "1 venta · cierre: sin anotar"):
+            assert esperado in texto, (esperado, vistos)
+        await app.sesion.dispatch_event(pagina.btn_detalle._i, "click", None)
+        await app.esperar(0.2)
+        assert pagina.detalle.visible is True
+        assert pagina.btn_detalle.content == "Ocultar detalle"
         await app.terminar()
         assert app.errores_envio == [], app.errores_envio
         assert problemas_en_controles(app.page) == []
+
+    asyncio.run(prueba())
+
+
+def test_pantalla_cuadra(errores_log, monkeypatch):
+    from modules.caja import planilla
+    from modules.servidor.odoo import OdooService
+
+    res = planilla.resumir("10-12-26", [_fila(["S001", 15000, 0, 15000, 0, "B"])], [])
+    monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
+    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 15000, "ventas": 1}))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/caja/cuadre")
+        pagina = app.page.controls[0].control_page.content
+        for _ in range(30):
+            await app.esperar(0.1)
+            if "La planilla y Odoo cuadran." in _textos(pagina, []):
+                break
+        vistos = _textos(pagina, [])
+        assert "La planilla y Odoo cuadran." in vistos, vistos
+        assert "$0" in vistos and "0" in vistos
+        await app.terminar()
 
     asyncio.run(prueba())
 
@@ -124,7 +159,8 @@ def test_pantalla_sin_pestana_del_dia(errores_log, monkeypatch):
                 break
         vistos = _textos(pagina, [])
         assert any("no tiene la pestaña" in t for t in vistos), vistos
-        assert "Total Odoo" in vistos
+        assert "Odoo" in vistos and "$0" in vistos
+        assert not any(t.startswith("Diferencia") for t in vistos)
         await app.terminar()
         assert app.errores_envio == [], app.errores_envio
 
