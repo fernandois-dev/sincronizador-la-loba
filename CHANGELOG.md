@@ -9,3 +9,4 @@
 - Mercado Público → Oportunidades: licitaciones y Compras Ágiles de ferretería en Talca y alrededores (API de ChileCompra, ticket en MP_TICKET). Revisar ahora (F5), detalle con productos pedidos, seguimiento nueva/vista/postular/descartada y contador en el menú.
 ## [2026.12.10]
 - Caja → Cuadre de caja: resumen del día de la planilla "Caja La Loba - Ventas diarias" (pestaña dd-mm-aa): total general, Ferretería, Frenos, cantidad de ventas, Klap por empresa (monto y cantidad, con el cierre de lote anotado), efectivo y transferencias; y total y cantidad de ventas de Odoo con la diferencia. ID de la planilla en `server_settings.cfg [GOOGLE] caja`.
+- Cuadre de caja enfocado en la comparación: Planilla de caja y Odoo lado a lado con total y número de ventas, y la diferencia (planilla − Odoo) abajo. El detalle de la planilla (Ferretería, Frenos, efectivo y Klap por empresa) queda plegado en "Ver detalle".

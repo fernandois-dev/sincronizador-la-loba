@@ -1,10 +1,10 @@
 """
-Pantalla "Caja · Cuadre de caja": resumen del día de la planilla de caja comparado con Odoo.
+Pantalla "Caja · Cuadre de caja": compara la planilla de caja del día con Odoo.
 
-Planilla (Google Sheets, pestaña dd-mm-aa): total general, Ferretería y Frenos, cantidad de
-ventas, Klap por empresa (monto y cantidad, para comparar con el portal de Klap), efectivo
-(una sola caja) y transferencias. Odoo: total y cantidad de órdenes de venta del día; todavía
-no separa Ferretería de Frenos, así que se compara contra el total general.
+Lo principal es la comparación: Planilla y Odoo muestran lo mismo (total y número de ventas)
+y abajo va la diferencia (planilla − Odoo). El detalle de la planilla (Ferretería, Frenos,
+efectivo y Klap por empresa) queda plegado bajo "Ver detalle". Odoo todavía no separa
+Ferretería de Frenos; cuando lo haga, se compara también por empresa.
 """
 import asyncio
 import datetime
@@ -19,12 +19,13 @@ from utilities.flet_compat import PaginaFija, en_pagina, tarea_async
 
 logger = get_logger(__name__)
 
-ANCHO_TARJETA = 230
+ANCHO_RECUADRO = 330
+ESPACIO = 12
 VERDE = ft.Colors.GREEN_700
 ROJO = ft.Colors.RED_700
 ACENTO_PLANILLA = ft.Colors.BLUE_700
-ACENTO_KLAP = ft.Colors.DEEP_ORANGE_700
 ACENTO_ODOO = ft.Colors.PURPLE_700
+GRIS = ft.Colors.ON_SURFACE_VARIANT
 
 
 def pesos(valor) -> str:
@@ -38,58 +39,55 @@ def cantidad(valor) -> str:
     return f"{int(valor or 0):,}".replace(",", ".")
 
 
-def _ventas(n) -> str:
+def ventas(n) -> str:
     return "1 venta" if n == 1 else f"{cantidad(n)} ventas"
 
 
-def tarjeta(titulo, valor, detalle="", icono=ft.Icons.PAID, acento=ACENTO_PLANILLA, color_valor=None):
-    return ft.Container(
-        width=ANCHO_TARJETA,
-        padding=ft.Padding.symmetric(horizontal=14, vertical=12),
-        border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
-        border_radius=10,
-        bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
-        content=ft.Column(
-            spacing=4,
-            controls=[
-                ft.Row([ft.Icon(icono, size=16, color=acento),
-                        ft.Text(titulo, size=12, weight=ft.FontWeight.W_600, color=acento)], spacing=6),
-                ft.Text(valor, size=22, weight=ft.FontWeight.BOLD, color=color_valor or ft.Colors.ON_SURFACE),
-                ft.Text(detalle, size=11, color=ft.Colors.ON_SURFACE_VARIANT),
-            ],
-        ),
-    )
-
-
-def _diferencia(titulo, valor, es_monto=True, detalle=""):
-    texto = pesos(valor) if es_monto else (f"+{cantidad(valor)}" if valor > 0 else cantidad(valor))
-    ok = round(valor or 0) == 0
-    return tarjeta(titulo, texto, detalle or ("Cuadra" if ok else "No cuadra"),
-                   icono=ft.Icons.CHECK_CIRCLE if ok else ft.Icons.ERROR,
-                   acento=VERDE if ok else ROJO, color_valor=VERDE if ok else ROJO)
+def _con_signo(n) -> str:
+    return f"+{cantidad(n)}" if n > 0 else cantidad(n)
 
 
 def _contra_cierre(calculado, anotado, que):
-    """Texto de detalle: lo anotado en el cuadro CIERRE DE CAJA y la diferencia."""
+    """Lo anotado en el cuadro CIERRE DE CAJA y la diferencia, o "sin anotar"."""
     if anotado is None:
         return f"{que}: sin anotar"
     dif = anotado - calculado
     return f"{que}: {pesos(anotado)}" + ("" if round(dif) == 0 else f" (dif. {pesos(dif)})")
 
 
-def seccion(titulo, controles, nota=None):
-    return ft.Column(
-        spacing=8,
-        controls=[
-            ft.Text(titulo, size=15, weight=ft.FontWeight.BOLD),
-            *([ft.Text(nota, size=11, italic=True, color=ft.Colors.ON_SURFACE_VARIANT)] if nota else []),
-            ft.Row(controles, wrap=True, spacing=12, run_spacing=12),
-        ],
+def mensaje(texto, color=GRIS, icono=ft.Icons.INFO_OUTLINE):
+    return ft.Row([ft.Icon(icono, size=18, color=color),
+                   ft.Text(texto, size=12, color=color, expand=True)], spacing=8)
+
+
+def recuadro(contenido, ancho=ANCHO_RECUADRO, borde=ft.Colors.OUTLINE_VARIANT):
+    return ft.Container(
+        width=ancho,
+        padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+        border=ft.Border.all(1, borde),
+        border_radius=10,
+        bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+        content=contenido,
     )
 
 
-def mensaje(texto, color=ft.Colors.ON_SURFACE_VARIANT, icono=ft.Icons.INFO_OUTLINE):
-    return ft.Row([ft.Icon(icono, size=18, color=color), ft.Text(texto, size=12, color=color)], spacing=8)
+def titulo_recuadro(texto, icono, acento):
+    return ft.Row([ft.Icon(icono, size=18, color=acento),
+                   ft.Text(texto, size=14, weight=ft.FontWeight.BOLD, color=acento)], spacing=6)
+
+
+def total_y_ventas(total, n_ventas):
+    return [ft.Text(pesos(total), size=28, weight=ft.FontWeight.BOLD),
+            ft.Text(ventas(n_ventas), size=12, color=GRIS)]
+
+
+def linea_detalle(etiqueta, monto, pie):
+    """Una línea del detalle: etiqueta y monto, con el número de ventas en pequeño."""
+    return ft.Column(spacing=0, controls=[
+        ft.Row([ft.Text(etiqueta, size=13), ft.Text(pesos(monto), size=13, weight=ft.FontWeight.W_600)],
+               alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        ft.Text(pie, size=11, color=GRIS),
+    ])
 
 
 class CuadreCajaPage(PaginaFija, ft.Column):
@@ -172,73 +170,94 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
     # ── pantalla ──
     def construir(self, res, odoo):
-        secciones = []
         hay_planilla = isinstance(res, planilla.ResumenPlanilla)
         hay_odoo = isinstance(odoo, dict)
 
+        # Planilla de caja
+        cuerpo = [titulo_recuadro("Planilla de caja", ft.Icons.TABLE_CHART, ACENTO_PLANILLA)]
         if hay_planilla:
-            secciones.append(seccion("Planilla de caja", [
-                tarjeta("Total general", pesos(res.total), _ventas(res.ventas), ft.Icons.SUMMARIZE),
-                tarjeta("Ferretería", pesos(res.ferreteria.total), _ventas(res.ferreteria.ventas),
-                        ft.Icons.HARDWARE),
-                tarjeta("Frenos", pesos(res.frenos.total), _ventas(res.frenos.ventas), ft.Icons.TIRE_REPAIR),
-                tarjeta("Cantidad de ventas", cantidad(res.ventas),
-                        f"Ferretería {cantidad(res.ferreteria.ventas)} · Frenos {cantidad(res.frenos.ventas)}",
-                        ft.Icons.RECEIPT_LONG),
-            ]))
-            secciones.append(seccion("Medios de pago", [
-                tarjeta("Klap Ferretería", pesos(res.ferreteria.klap),
-                        f"{_ventas(res.ferreteria.ventas_klap)} · "
-                        + _contra_cierre(res.ferreteria.klap, res.cierre_klap_ferreteria, "cierre"),
-                        ft.Icons.CREDIT_CARD, ACENTO_KLAP),
-                tarjeta("Klap Frenos", pesos(res.frenos.klap),
-                        f"{_ventas(res.frenos.ventas_klap)} · "
-                        + _contra_cierre(res.frenos.klap, res.cierre_klap_frenos, "cierre"),
-                        ft.Icons.CREDIT_CARD, ACENTO_KLAP),
-                tarjeta("Efectivo", pesos(res.efectivo), _contra_cierre(res.efectivo, res.efectivo_contado,
-                                                                         "contado"),
-                        ft.Icons.PAYMENTS, ACENTO_KLAP),
-                tarjeta("Transferencia", pesos(res.transferencia), "Ferretería y Frenos",
-                        ft.Icons.ACCOUNT_BALANCE, ACENTO_KLAP),
-            ], nota="Klap por empresa (cada una tiene su máquina) para comparar con el portal de Klap. "
-                    "El efectivo va junto: hay una sola caja."))
-            avisos = []
+            fer, fre = res.ferreteria, res.frenos
+            self.detalle = ft.Column(spacing=8, visible=False, controls=[
+                ft.Divider(height=8),
+                linea_detalle("Ferretería", fer.total, ventas(fer.ventas)),
+                linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
+                linea_detalle("Efectivo", res.efectivo, _contra_cierre(res.efectivo, res.efectivo_contado,
+                                                                        "contado")),
+                linea_detalle("Klap Ferretería", fer.klap,
+                              f"{ventas(fer.ventas_klap)} · "
+                              + _contra_cierre(fer.klap, res.cierre_klap_ferreteria, "cierre")),
+                linea_detalle("Klap Frenos", fre.klap,
+                              f"{ventas(fre.ventas_klap)} · "
+                              + _contra_cierre(fre.klap, res.cierre_klap_frenos, "cierre")),
+            ])
+            self.btn_detalle = ft.TextButton("Ver detalle", icon=ft.Icons.EXPAND_MORE,
+                                             on_click=self.alternar_detalle)
+            cuerpo += total_y_ventas(res.total, res.ventas) + [self.btn_detalle, self.detalle]
+        elif isinstance(res, planilla.HojaNoEncontrada):
+            cuerpo.append(mensaje(str(res), ft.Colors.AMBER_800, ft.Icons.EVENT_BUSY))
+        else:
+            cuerpo.append(mensaje(f"No se pudo leer la planilla de caja: {res}", ROJO, ft.Icons.ERROR_OUTLINE))
+        caja_planilla = recuadro(ft.Column(cuerpo, spacing=4))
+
+        # Odoo
+        cuerpo = [titulo_recuadro("Odoo", ft.Icons.STORE, ACENTO_ODOO)]
+        if hay_odoo:
+            cuerpo += total_y_ventas(odoo["total"], odoo["ventas"])
+        else:
+            cuerpo.append(mensaje(f"No se pudo consultar Odoo: {odoo}", ROJO, ft.Icons.ERROR_OUTLINE))
+        caja_odoo = recuadro(ft.Column(cuerpo, spacing=4))
+
+        controles = [ft.Row([caja_planilla, caja_odoo], spacing=ESPACIO, wrap=True, run_spacing=ESPACIO,
+                            vertical_alignment=ft.CrossAxisAlignment.START)]
+
+        # Diferencia
+        if hay_planilla and hay_odoo:
+            dif_total = res.total - odoo["total"]
+            dif_ventas = res.ventas - odoo["ventas"]
+            cuadra = round(dif_total) == 0 and dif_ventas == 0
+            color = VERDE if cuadra else ROJO
+            if cuadra:
+                explicacion = "La planilla y Odoo cuadran."
+            elif dif_ventas > 0:
+                explicacion = f"La planilla tiene {ventas(dif_ventas)} más que Odoo (¿cobradas sin pasar por Odoo?)."
+            elif dif_ventas < 0:
+                explicacion = f"Odoo tiene {ventas(-dif_ventas)} más que la planilla (¿ventas sin anotar?)."
+            else:
+                explicacion = "Mismo número de ventas, pero los totales no coinciden."
+            controles.append(recuadro(ft.Column(spacing=4, controls=[
+                titulo_recuadro("Diferencia (planilla − Odoo)",
+                                ft.Icons.CHECK_CIRCLE if cuadra else ft.Icons.ERROR, color),
+                ft.Row([
+                    ft.Column(spacing=0, controls=[ft.Text("Total", size=12, color=GRIS),
+                                                   ft.Text(pesos(dif_total), size=24, weight=ft.FontWeight.BOLD,
+                                                           color=VERDE if round(dif_total) == 0 else ROJO)]),
+                    ft.Column(spacing=0, controls=[ft.Text("Número de ventas", size=12, color=GRIS),
+                                                   ft.Text(_con_signo(dif_ventas), size=24,
+                                                           weight=ft.FontWeight.BOLD,
+                                                           color=VERDE if dif_ventas == 0 else ROJO)]),
+                ], spacing=48),
+                ft.Text(explicacion, size=12, color=color),
+            ]), ancho=ANCHO_RECUADRO * 2 + ESPACIO, borde=color))
+            controles.append(ft.Text("Odoo todavía no separa Ferretería de Frenos: por ahora se compara el total "
+                                     "del día.", size=11, italic=True, color=GRIS))
+
+        # Avisos de la planilla
+        if hay_planilla:
             for clave in planilla.EMPRESAS:
                 dif = res.empresa(clave).diferencia
                 if round(dif):
-                    avisos.append(mensaje(
+                    controles.append(mensaje(
                         f"{planilla.NOMBRES[clave]}: los medios de pago no suman el total del día "
                         f"(diferencia {pesos(dif)}). Revisa las filas en rojo de la planilla.",
                         ROJO, ft.Icons.WARNING_AMBER))
             if res.avisos:
-                avisos.append(mensaje(
+                controles.append(mensaje(
                     f"Montos que no son números (se contaron como 0): {', '.join(res.avisos[:12])}"
                     + ("..." if len(res.avisos) > 12 else ""), ft.Colors.AMBER_800, ft.Icons.WARNING_AMBER))
-            secciones.extend(avisos)
-        elif isinstance(res, planilla.HojaNoEncontrada):
-            secciones.append(mensaje(str(res), ft.Colors.AMBER_800, ft.Icons.EVENT_BUSY))
-        else:
-            secciones.append(mensaje(f"No se pudo leer la planilla de caja: {res}", ROJO, ft.Icons.ERROR_OUTLINE))
+        return controles
 
-        if hay_odoo:
-            tarjetas_odoo = [
-                tarjeta("Total Odoo", pesos(odoo["total"]), _ventas(odoo["ventas"]), ft.Icons.STORE, ACENTO_ODOO),
-                tarjeta("Cantidad de ventas Odoo", cantidad(odoo["ventas"]), "Órdenes de venta confirmadas",
-                        ft.Icons.RECEIPT_LONG, ACENTO_ODOO),
-            ]
-            if hay_planilla:
-                tarjetas_odoo += [
-                    _diferencia("Diferencia total", res.total - odoo["total"],
-                                detalle=None if round(res.total - odoo["total"]) else "Planilla y Odoo cuadran"),
-                    _diferencia("Diferencia en cantidad", res.ventas - odoo["ventas"], es_monto=False,
-                                detalle=None if res.ventas == odoo["ventas"] else
-                                ("La planilla tiene más ventas" if res.ventas > odoo["ventas"]
-                                 else "Odoo tiene más ventas")),
-                ]
-            secciones.append(seccion("Odoo", tarjetas_odoo,
-                                     nota="Odoo todavía no separa Ferretería de Frenos: se compara contra el "
-                                          "total general de la planilla. Diferencia = planilla − Odoo."))
-        else:
-            secciones.append(seccion("Odoo", [mensaje(f"No se pudo consultar Odoo: {odoo}", ROJO,
-                                                      ft.Icons.ERROR_OUTLINE)]))
-        return secciones
+    def alternar_detalle(self, e=None):
+        self.detalle.visible = not self.detalle.visible
+        self.btn_detalle.content = "Ocultar detalle" if self.detalle.visible else "Ver detalle"
+        self.btn_detalle.icon = ft.Icons.EXPAND_LESS if self.detalle.visible else ft.Icons.EXPAND_MORE
+        self.page.update()
