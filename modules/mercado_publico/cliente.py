@@ -22,6 +22,9 @@ log = logging.getLogger(__name__)
 URL_V1 = "https://api.mercadopublico.cl/servicios/v1/publico"
 URL_V2 = "https://api2.mercadopublico.cl/v2"
 
+# Segundos de espera ante un 429 (se duplica en cada reintento: 4, 8, 16, 32)
+ESPERA_429 = 4
+
 # Códigos de estado de licitaciones (v1)
 ESTADOS_LICITACION = {5: "Publicada", 6: "Cerrada", 7: "Desierta", 8: "Adjudicada",
                       18: "Revocada", 19: "Suspendida"}
@@ -42,23 +45,24 @@ class ClienteMP:
     El límite de v1 es 10.000 consultas diarias por ticket; aquí se cuentan.
     """
 
-    def __init__(self, ticket: str, timeout: float = 40, reintentos: int = 3,
-                 pausa: float = 0.3, abrir=urllib.request.urlopen):
+    def __init__(self, ticket: str, timeout: float = 40, reintentos: int = 4,
+                 pausa: float = 2.0, abrir=urllib.request.urlopen):
         if not ticket:
             raise ValueError("Falta el ticket de Mercado Público (variable MP_TICKET).")
         self.ticket = ticket
         self.timeout = timeout
         self.reintentos = reintentos
-        self.pausa = pausa          # respiro entre llamadas, para no gatillar el control por IP
+        self.pausa = pausa          # respiro entre llamadas: más rápido gatilla el 429
         self._abrir = abrir         # reemplazable en las pruebas
         self.consultas = 0
 
     # ------------------------------------------------------------------ HTTP
     def _get(self, url: str, cabeceras: dict | None = None) -> dict:
         ultimo_error: Exception | None = None
+        espera = 0.0
         for intento in range(self.reintentos + 1):
-            if intento:
-                time.sleep(min(2 ** intento, 20))
+            if espera:
+                time.sleep(espera)
             req = urllib.request.Request(url, headers={"Accept": "application/json",
                                                        **(cabeceras or {})})
             try:
@@ -73,13 +77,22 @@ class ClienteMP:
                 if e.code in (400, 401, 403, 404):
                     raise ErrorMP(f"HTTP {e.code}: {cuerpo}", e.code) from None
                 if e.code == 429:
-                    espera = e.headers.get("Retry-After") if e.headers else None
-                    if not espera:
-                        raise ErrorMP("Cuota diaria del ticket agotada (429).", 429) from None
-                    time.sleep(min(int(espera), 60))
-                ultimo_error = ErrorMP(f"HTTP {e.code}: {cuerpo}", e.code)
-                log.warning("Mercado Público respondió %s, reintento %s", e.code, intento + 1)
+                    # Casi siempre es "peticiones simultáneas" (consultas muy seguidas), no la
+                    # cuota diaria: basta esperar unos segundos. Visto en v1 y v2 (9-dic-2026).
+                    sugerida = e.headers.get("Retry-After") if e.headers else None
+                    espera = min(float(sugerida), 60) if sugerida and sugerida.isdigit() \
+                        else ESPERA_429 * 2 ** intento
+                    ultimo_error = ErrorMP(
+                        "Mercado Público pidió bajar la velocidad (429) y no respondió tras "
+                        f"{intento + 1} intento(s). Prueba de nuevo en unos minutos; si sigue, "
+                        f"puede ser la cuota diaria del ticket. Respuesta: {cuerpo[:150]}", 429)
+                else:
+                    espera = min(2 ** (intento + 1), 20)
+                    ultimo_error = ErrorMP(f"HTTP {e.code}: {cuerpo}", e.code)
+                log.warning("Mercado Público respondió %s, espero %.0f s (intento %s)",
+                            e.code, espera, intento + 1)
             except (urllib.error.URLError, TimeoutError) as e:
+                espera = min(2 ** (intento + 1), 20)
                 ultimo_error = ErrorMP(f"Sin respuesta: {e}")
                 log.warning("Sin respuesta de Mercado Público, reintento %s", intento + 1)
         raise ultimo_error or ErrorMP("Error desconocido")

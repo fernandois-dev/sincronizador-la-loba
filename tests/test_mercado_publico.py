@@ -9,7 +9,7 @@ import io
 import json
 import urllib.error
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -147,6 +147,29 @@ def test_cliente_tickets_paginacion_y_errores(monkeypatch):
     assert len(mp.licitaciones_activas()) == 1                 # 10500: espera y repite
 
 
+def test_429_por_consultas_seguidas_espera_y_reintenta(monkeypatch):
+    """Caso real (9-dic-2026): v1 responde 429 {"Codigo":10500,"peticiones simultáneas"}
+    y a los 2 segundos responde bien. No es la cuota diaria."""
+    esperas = []
+    monkeypatch.setattr("time.sleep", lambda s: esperas.append(s))
+    cuerpo = b'{"Codigo":10500,"Mensaje":"Lo sentimos. Hemos detectado que existen peticiones simult\xc3\xa1neas."}'
+    respuestas = [429, 429, {"Listado": [{"CodigoExterno": "X"}]}]
+
+    def abrir(req, timeout=None):
+        r = respuestas.pop(0)
+        if isinstance(r, int):
+            raise urllib.error.HTTPError(req.full_url, r, "Too Many Requests", {}, io.BytesIO(cuerpo))
+        return Resp(json.dumps(r).encode())
+    mp = ClienteMP("T", pausa=0, abrir=abrir)
+    assert len(mp.licitaciones_activas()) == 1
+    assert esperas[:2] == [4, 8]                               # espera creciente
+
+    llamadas = []
+    with pytest.raises(ErrorMP) as e:
+        cliente({"compra-agil": 429}, llamadas, reintentos=2).compra_agil("X")
+    assert len(llamadas) == 3 and e.value.http == 429 and "velocidad" in str(e.value)
+
+
 # ─────────────────────────────────────────────────────────── revisión
 def test_licitaciones_por_comuna_y_sin_repetir_consultas():
     activas = {"Listado": [{"CodigoExterno": c, "Nombre": n} for c, n in (
@@ -159,11 +182,13 @@ def test_licitaciones_por_comuna_y_sin_repetir_consultas():
                   "codigo=C-1": _lic("C-1", "Adquisición de pinturas", "San Clemente"),
                   "estado=activas": activas}, llamadas)
     almacen = AlmacenMemoria()
-    nuevas = revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA))
+    avance = []
+    nuevas = revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA), avance.append)
+    assert "Licitaciones: 3 de 3 por revisar (1 en tu zona)" in avance
     assert [o["codigo"] for o in nuevas] == ["A-1", "C-1"]
     assert "40 Galón Pintura látex blanca" in nuevas[0]["productos"]
     assert nuevas[0]["fecha_cierre"] == "2099-12-20T15:00:00"
-    assert almacen.ops[("licitacion", "B-1")]["seguimiento"] == "fuera_region"
+    assert almacen.ops[(revision.LICITACION, "B-1")]["seguimiento"] == "fuera_region"
     assert not any("D-1" in u for u, _ in llamadas)            # alimentación ni se consultó
     llamadas.clear()
     assert revision.revisar_licitaciones(mp, Filtro(), almacen, [7], Zona(ZONA_TALCA)) == []
@@ -210,25 +235,45 @@ def test_revisar_guarda_en_la_base_y_respeta_seguimiento():
                   "compra-agil": 504}, reintentos=0)
     config = revision.ConfigMP(ticket="T")
     r = revision.revisar(config, cliente=mp)
-    assert r.nuevas["licitacion"] == 1 and "compra_agil" in r.errores   # un error no frena lo demás
+    assert r.nuevas[revision.LICITACION] == 1 and revision.COMPRA_AGIL in r.errores   # un error no frena lo demás
     o = OportunidadMP.objects.get(codigo="A-1")
     assert (o.comuna, o.monto, o.seguimiento) == ("Talca", 2500000, "nueva")
     assert o.fecha_cierre == datetime(2099, 12, 20, 15, 0)
     assert json.loads(o.datos)["CodigoExterno"] == "A-1"
+    assert o.entrega == "Ver bases"                     # la licitación de prueba no trae adjudicación
 
     o.seguimiento = "postular"
     o.save()
-    revision.AlmacenDjango().guardar({"fuente": "licitacion", "codigo": "A-1", "nombre": "otro"})
+    revision.AlmacenDjango().guardar({"fuente": revision.LICITACION, "codigo": "A-1", "nombre": "otro"})
     o.refresh_from_db()
     assert o.seguimiento == "postular" and o.nombre == "otro"
     # la fecha de Compra Ágil viene en UTC: se guarda en hora de Chile
     assert revision._fecha("2026-12-12T18:00:00Z") == datetime(2026, 12, 12, 15, 0)
 
 
+def test_entrega():
+    assert revision.entrega(revision.COMPRA_AGIL, {"entrega": {"plazo_entrega_dias": 5,
+                                                               "direccion_entrega": "1 Norte, Talca"}}) \
+        == ("5 días", "1 Norte, Talca")
+    assert revision.entrega(revision.COMPRA_AGIL, {"entrega": {"plazo_entrega_dias": 1}})[0] == "1 día"
+    assert revision.entrega(revision.COMPRA_AGIL, {})[0] == ""
+    lic = {"Fechas": {"FechaEstimadaAdjudicacion": "2027-01-27T20:00:00"}, "DireccionEntrega": ""}
+    assert revision.entrega(revision.LICITACION, lic) == ("Ver bases · adj. 27-01-2027", "")
+
+
+def test_compra_agil_mira_una_semana():
+    llamadas = []
+    mp = cliente({"compra-agil?": _lista_ca()}, llamadas)
+    revision.revisar_compras_agiles(mp, Filtro(), AlmacenMemoria(), [7], revision.HORAS_COMPRA_AGIL)
+    desde = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)["publicado_desde"][0]
+    dias = (datetime.now(timezone.utc).replace(tzinfo=None) - datetime.strptime(desde, "%Y-%m-%dT%H:%M:%SZ")).total_seconds() / 86400
+    assert 6.9 < dias < 7.1
+
+
 # ─────────────────────────────────────────────────────────── pantalla
 def _oportunidad(**kw):
     from modules.servidor.models import OportunidadMP
-    base = dict(fuente="compra_agil", codigo="1-1-COT26", nombre="Candados y cerraduras bodega",
+    base = dict(fuente=revision.COMPRA_AGIL, codigo="1-1-COT26", nombre="Candados y cerraduras bodega",
                 organismo="Hospital Regional de Talca", comuna="Talca", monto=800000,
                 fecha_cierre=datetime.now() + timedelta(days=3), productos="20 Unidad Candado 50 mm; 4 Unidad Cerradura",
                 url="https://example.invalid/ficha", primera_vez=datetime.now())
@@ -248,10 +293,11 @@ def test_pantalla_oportunidades(monkeypatch, errores_log):
     _oportunidad(codigo="3-3-COT26", seguimiento="fuera_region")
     assert pendientes.oportunidades_mp() == 1
 
-    def revisar_falso(config, horas=48):
+    def revisar_falso(config, horas=48, progreso=None):
+        progreso("Licitaciones: 1 de 2 por revisar (0 en tu zona)")
         _oportunidad(codigo="4-4-COT26", nombre="Pinturas látex", fecha_cierre=datetime.now() + timedelta(hours=5))
         r = revision.Resumen()
-        r.nuevas["compra_agil"] = 1
+        r.nuevas[revision.COMPRA_AGIL] = 1
         return r
 
     monkeypatch.setattr(pagina_mp.revision, "leer_config", lambda: revision.ConfigMP(ticket="T"))
@@ -314,3 +360,310 @@ def test_pantalla_sin_ticket_avisa(monkeypatch, errores_log):
 
     asyncio.run(prueba())
     assert llamado == []
+
+
+# ─────────────────────────────────────────────────────────── presupuesto
+from types import SimpleNamespace
+
+from modules.mercado_publico import presupuesto as pres
+
+CATALOGO = {
+    "diluyente": [(101, "DILUYENTE SINTETICO 1 GL", "DIL-1GL", 8990), (102, "DILUYENTE SINTETICO 1/4 GL", "DIL-025", 2990)],
+    "candado": [(201, "CANDADO BRONCE 50 MM", "CAN-50", 6990), (202, "CANDADO BRONCE 40 MM", "CAN-40", 4990)],
+    "brocha": [],
+}
+
+
+def buscar_falso(texto, limite):
+    clave = next((k for k in CATALOGO if k in texto.lower()), None)
+    cands = [SimpleNamespace(id=i, nombre=n, codigo=c, precio=p, similitud=0.8)
+             for i, n, c, p in CATALOGO.get(clave, [])]
+    return SimpleNamespace(candidatos=cands[:limite], relevancia_baja=not cands)
+
+
+def respuesta_ia(lineas):
+    def completar(mensajes):
+        return SimpleNamespace(content="```json\n" + json.dumps({"lineas": lineas}) + "\n```"), None
+    return completar
+
+
+DATOS_CA = {"productos_solicitados": [
+    {"nombre": "Diluyente para pintura", "descripcion": "Diluyente sintético", "cantidad": 300, "unidad_medida": "Litro"},
+    {"nombre": "Candado 50 mm", "descripcion": "", "cantidad": 20, "unidad_medida": "Unidad"},
+    {"nombre": "Brocha 2 pulgadas", "descripcion": "", "cantidad": 10, "unidad_medida": "Unidad"}]}
+
+
+def leer_falso(ids):
+    stock = {101: 40, 102: 5, 201: 25, 202: 0}
+    return [{"id": i, "qty_available": stock.get(i, 0), "list_price": {101: 9490}.get(i, None)} for i in ids]
+
+
+def test_lineas_pedidas():
+    ca = pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA)
+    assert [(l["n"], l["cantidad"], l["unidad"]) for l in ca] == [(1, 300, "Litro"), (2, 20, "Unidad"), (3, 10, "Unidad")]
+    assert ca[0]["pedido"] == "Diluyente para pintura. Diluyente sintético"
+    lic = pres.lineas_pedidas(revision.LICITACION, {"Items": {"Listado": [
+        {"NombreProducto": "Construcción de obras civiles", "Descripcion": "Pintura látex blanca", "Cantidad": "40",
+         "UnidadMedida": "Galón"}]}})
+    assert lic[0]["pedido"] == "Pintura látex blanca" and lic[0]["cantidad"] == 40
+    assert pres.lineas_pedidas(revision.LICITACION, {}) == []
+
+
+def test_ia_elige_convierte_y_se_valida():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    assert [len(l["opciones"]) for l in lineas] == [2, 2, 0] and lineas[2]["relevancia_baja"]
+    pres.elegir_con_ia(lineas, respuesta_ia([
+        {"n": 1, "id": 101, "cantidad": 80, "confianza": "alta", "nota": "300 L = 80 galones"},
+        {"n": 2, "id": 999, "cantidad": 20, "confianza": "alta", "nota": ""},      # id inventado
+    ]))
+    assert (lineas[0]["id"], lineas[0]["cantidad"], lineas[0]["cantidad_pedida"], lineas[0]["origen"]) == (101, 80, 300, "ia")
+    assert lineas[1]["id"] == 201 and lineas[1]["confianza"] == "baja" and "no estaba" in lineas[1]["nota"]
+    assert lineas[2]["id"] is None                                            # sin candidatos
+
+
+def test_si_la_ia_falla_queda_la_busqueda():
+    def falla(mensajes):
+        raise RuntimeError("sin red")
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    _, aviso = pres.elegir_con_ia(lineas, falla)
+    assert "falló" in aviso
+    assert [(l["id"], l["origen"], l["confianza"]) for l in lineas] == [
+        (101, "busqueda", "baja"), (201, "busqueda", "baja"), (None, "busqueda", "baja")]
+
+
+def test_odoo_totales_faltantes_y_tabla():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    pres.elegir_con_ia(lineas, respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"},
+                                             {"n": 2, "id": 201, "cantidad": 20, "confianza": "alta"}]))
+    assert pres.completar_odoo(lineas, leer_falso) == ""
+    assert lineas[0]["precio"] == 9490                     # precio en vivo de Odoo
+    assert lineas[1]["precio"] == 6990                     # sin precio en Odoo: el del catálogo
+    assert pres.faltan(lineas[0]) == 40 and pres.faltan(lineas[1]) == 0
+    p = {"lineas": lineas, "precios_con_iva": True}
+    total = 80 * 9490 + 20 * 6990
+    assert pres.totales(p) == {"neto": round(total / 1.19), "iva": total - round(total / 1.19), "total": total}
+    p["precios_con_iva"] = False
+    assert pres.totales(p)["total"] == total + round(total * 0.19)
+    tabla = pres.como_tabla(p)
+    assert "DIL-1GL\tDILUYENTE SINTETICO 1 GL\t80\t9490\t759200\t40\t40" in tabla
+    assert "(sin producto)" in tabla
+
+    def odoo_caido(ids):
+        raise ConnectionError("sin conexión")
+    assert "No se pudo consultar Odoo" in pres.completar_odoo(lineas, odoo_caido)
+    assert pres.faltan(lineas[0]) == 0                    # sin dato de stock no se inventa faltante
+
+
+def test_pantalla_armar_presupuesto(monkeypatch, errores_log):
+    from modules.servidor.components.presupuesto_mp import DialogoPresupuesto
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    OportunidadMP.objects.all().delete()
+    o = _oportunidad(datos=json.dumps(DATOS_CA), monto=500000)
+    real = pres.armar
+    monkeypatch.setattr(pagina_mp.pres, "armar", lambda op: real(
+        op, buscar=buscar_falso, leer=leer_falso,
+        completar=respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta", "nota": "300 L = 80 GL"}])))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        pagina.armar_presupuesto([o])
+        await app.esperar(0.5)
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        assert problemas_en_controles(app.page) == []
+        assert "Te pasas" in dlg.kpi["monto"].detalle.value                # 80 × 9.490 > 500.000
+
+        dlg._cambiar_numero(1, "cantidad", "50")
+        dlg._cambiar_producto(2, "-")                                      # 50 × 9.490 = 474.500
+        assert "Quedan" in dlg.kpi["monto"].detalle.value
+        assert dlg.kpi["cobertura"].valor.value == "1 de 3"
+        dlg._guardar()
+        await app.esperar()
+        guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
+        assert guardado["lineas"][0]["cantidad"] == 50
+
+        pagina.armar_presupuesto([o])                                      # reabre el guardado
+        await app.esperar()
+        dlg2 = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        assert dlg2.p["lineas"][0]["cantidad"] == 50
+
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []
+
+
+# ─────────────────────────────────────────────────────────── precios de referencia
+DETALLE_CERRADA = {
+    "codigo": "999-1-COT26", "fechas": {"fecha_cierre": "2026-11-20T15:00:00Z"},
+    "institucion": {"organismo_comprador": "Municipalidad de Talca", "nombre_region": "Maule"},
+    "productos_solicitados": [
+        {"codigo_producto": 1, "nombre": "Diluyente sintético", "cantidad": 100, "unidad_medida": "Litro"},
+        {"codigo_producto": 2, "nombre": "Brocha 2 pulgadas", "cantidad": 10, "unidad_medida": "Unidad"}],
+    "proveedores_cotizando": [
+        {"razon_social": "Ferretería A", "seleccion": {"proveedor_seleccionado": True},
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": 2100, "cantidad": 100},
+                                 {"codigo_producto": 2, "precio_unitario": 1500, "cantidad": 10}]},
+        {"razon_social": "Ferretería B", "estado_por_comprador": "No seleccionada",
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": None, "monto_total_producto": 250000,
+                                  "cantidad": 100}]},
+        {"razon_social": "Ferretería C",
+         "productos_cotizados": [{"codigo_producto": 1, "precio_unitario": 0, "cantidad": 100}]},   # sin precio
+    ]}
+
+
+def test_claves_y_unidades():
+    assert pres.palabras_clave("Diluyente para pintura sintética 1 litro") == ["diluyente", "pintura"]
+    assert pres.palabras_clave("Adquisición de 2 x 4") == []
+    assert pres.palabras_clave("Diluyentes para pinturas. Diluyente acrilico DP-85") == ["diluyente", "pintura"]
+    assert [pres.singular(p) for p in ("galones", "pinturas", "llaves", "tornillos", "gas")] == \
+        ["galon", "pintura", "llave", "tornillo", "gas"]
+    assert [pres.unidad_normal(u) for u in ("Litros", "LT", "LTR", "Galón", "c/u", "Unidad", "Bolsa")] == \
+        ["litro", "litro", "litro", "galon", "unidad", "unidad", "bolsa"]
+
+
+def test_ofertas_y_resumen_de_mercado():
+    ofertas = pres.ofertas_de(DETALLE_CERRADA, ["diluyente"])
+    assert [(o["proveedor"], o["precio_neto"], o["unidad"], o["seleccionado"]) for o in ofertas] == [
+        ("Ferretería A", 2100, "litro", True), ("Ferretería B", 2500, "litro", False)]
+    r = pres.resumen_mercado(ofertas, "Litros")
+    assert (r["n"], r["min"], r["mediana"], r["max"], r["ganadora"], r["compras"]) == (2, 2100, 2300, 2500, 2100, 1)
+    assert pres.resumen_mercado(ofertas, "Galón")["n"] == 0 and pres.resumen_mercado(ofertas, "Galón")["otras_unidades"] == 2
+
+
+def test_buscar_mercado_consulta_cerradas_con_palabras():
+    llamadas = []
+    mp = cliente({"compra-agil/999-1-COT26": {"success": "OK", "payload": DETALLE_CERRADA},
+                  "compra-agil?": _lista_ca(("999-1-COT26", "Diluyente"))}, llamadas)
+    linea = {"n": 1, "pedido": "Diluyente para pintura", "unidad": "Litro", "cantidad": 300}
+    m = pres.buscar_mercado(linea, mp)
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(llamadas[0][0]).query)
+    assert q["q"] == ["diluyente pintura"] and q["estado"] == ["proveedor_seleccionado"]
+    assert m["resumen"]["mediana"] == 2300 and len(m["ofertas"]) == 2
+
+
+def test_mercado_504_prueba_busquedas_mas_livianas(monkeypatch):
+    """Caso real (9-dic-2026): la beta corta con 504 la consulta de 180 días en todo Chile."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    pedidas = []
+
+    def abrir(req, timeout=None):
+        url = req.full_url
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        if "/compra-agil/" in url:
+            return Resp(json.dumps({"success": "OK", "payload": DETALLE_CERRADA}).encode())
+        pedidas.append((q.get("region"), q["q"][0]))
+        if q.get("region"):                                   # la región responde 504
+            raise urllib.error.HTTPError(url, 504, "timeout", {}, io.BytesIO(b'{"message": "Endpoint request timed out"}'))
+        return Resp(json.dumps(_lista_ca(("999-1-COT26", "Diluyente"))).encode())
+
+    mp = ClienteMP("T", pausa=0, reintentos=0, abrir=abrir)
+    linea = {"n": 1, "pedido": "Diluyentes para pinturas", "unidad": "LTR", "cantidad": 300}
+    m = pres.buscar_mercado(linea, mp, regiones=(7,))
+    assert m["resumen"]["mediana"] == 2300 and m["donde"] == "todo Chile, 60 días"
+    assert pedidas[:4] == [(["7"], "diluyente pintura"), (["7"], "diluyente"),
+                           (["7"], "diluyente pintura"), (["7"], "diluyente")]
+
+    def siempre_504(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 504, "timeout", {}, io.BytesIO(b"{}"))
+    with pytest.raises(ErrorMP) as e:
+        pres.buscar_mercado(linea, ClienteMP("T", pausa=0, reintentos=0, abrir=siempre_504), regiones=(7,))
+    assert "beta" in str(e.value)
+    # respondió pero sin nada parecido: no es error
+    vacio = ClienteMP("T", pausa=0, abrir=lambda req, timeout=None: Resp(json.dumps(_lista_ca()).encode()))
+    assert pres.buscar_mercado(linea, vacio, regiones=(7,))["resumen"]["n"] == 0
+
+
+def test_costo_margen_y_precios():
+    lineas = pres.buscar_opciones(pres.lineas_pedidas(revision.COMPRA_AGIL, DATOS_CA), buscar_falso)
+    pres.elegir_con_ia(lineas, respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"}]))
+    pres.completar_odoo(lineas, leer_falso)
+    assert pres.completar_costos(lineas, lambda ids: {101: {"costo": 6000, "fecha": "2026-10-01", "proveedor": "X"}}) == ""
+    l1 = lineas[0]
+    assert pres.opcion(l1)["costo"] == 6000 and pres.opcion(lineas[1])["costo"] is None
+    # precio 9.490 con IVA → 7.975 neto → margen (7.975-6.000)/7.975 ≈ 24,8 %
+    assert round(pres.margen(l1, True)) == 25
+    assert pres.precio_con_margen(l1, 25, True) == round(6000 * 1.25 * 1.19)
+    assert pres.precio_con_margen(l1, 25, False) == 7500
+    # 80 galones por 300 litros pedidos: para quedar en $2.300 neto por litro → 300×2.300/80 neto por galón
+    assert pres.precio_desde_mercado(l1, 2300, False) == round(300 * 2300 / 80)
+    l1["precio"] = round(300 * 2300 / 80)
+    assert round(pres.precio_neto_por_pedida(l1, False)) == 2300
+    assert "No se pudo leer el costo" in pres.completar_costos(lineas, lambda ids: 1 / 0)
+
+
+def test_ultimas_compras_desde_odoo(monkeypatch):
+    from modules.ia import herramientas
+
+    def odoo(modelo, metodo, *args, **kwargs):
+        if modelo == "purchase.order.line":
+            assert ("product_id.product_tmpl_id", "in", [101, 102]) in args[0]
+            return [{"product_id": [5, "x"], "price_unit": 6100.0, "date_order": "2026-11-02 10:00:00", "partner_id": [9, "Prov Uno"]},
+                    {"product_id": [5, "x"], "price_unit": 5800.0, "date_order": "2026-06-01 10:00:00", "partner_id": [9, "Prov Uno"]},
+                    {"product_id": [6, "y"], "price_unit": 1900.0, "date_order": "2026-09-01 10:00:00", "partner_id": False}]
+        return [{"id": 5, "product_tmpl_id": [101, "a"]}, {"id": 6, "product_tmpl_id": [102, "b"]}]
+    monkeypatch.setattr(herramientas, "_odoo", odoo)
+    assert pres._ultimas_compras([101, 102]) == {
+        101: {"costo": 6100.0, "fecha": "2026-11-02", "proveedor": "Prov Uno"},     # la más reciente
+        102: {"costo": 1900.0, "fecha": "2026-09-01", "proveedor": ""}}
+
+
+def test_dialogo_precios_de_referencia(monkeypatch, errores_log):
+    from modules.servidor.components.presupuesto_mp import DialogoPresupuesto
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    OportunidadMP.objects.all().delete()
+    o = _oportunidad(datos=json.dumps(DATOS_CA), monto=2000000)
+    real = pres.armar
+    monkeypatch.setattr(pagina_mp.pres, "armar", lambda op: real(
+        op, buscar=buscar_falso, leer=leer_falso, ultimas_compras=lambda ids: {101: {"costo": 6000, "fecha": "2026-10-01",
+                                                                                   "proveedor": "Prov"}},
+        completar=respuesta_ia([{"n": 1, "id": 101, "cantidad": 80, "confianza": "alta"}])))
+
+    def referencias_falsas(p, progreso=None):
+        progreso("Línea 1: buscando...")
+        ofertas = pres.ofertas_de(DETALLE_CERRADA, ["diluyente"])
+        p.setdefault("mercado", {})["1"] = {"consulta": "diluyente pintura", "ofertas": ofertas,
+                                            "resumen": pres.resumen_mercado(ofertas, "Litro")}
+        return []
+    monkeypatch.setattr(pres, "referencias", referencias_falsas)
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        pagina.armar_presupuesto([o])
+        await app.esperar(0.5)
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        from modules.servidor.components.presupuesto_mp import textos as textos_de
+        textos = lambda n: textos_de(dlg._filas[n]["pildoras"])
+        assert "Costo $6.000 neto" in textos(1) and "margen" in textos(1)
+
+        await dlg.cargar_referencias()
+        await app.esperar()
+        assert "Mercado / litro" in textos(1) and "$2.300" in textos(1) and "ganadora $2.100" in textos(1)
+        assert dlg.kpi["ganancia"].valor.value.startswith("$")
+        dlg._aplicar_mediana(1)
+        assert dlg._linea(1)["precio"] == pres.precio_desde_mercado(dlg._linea(1), 2300, True)
+        dlg._ver_ofertas(1)
+        assert dlg._filas[1]["ofertas"].visible and "Ferretería A" in textos_de(dlg._filas[1]["ofertas"])
+        dlg.txt_margen.value = "30"
+        dlg._aplicar_margen_todas()
+        assert dlg._linea(1)["precio"] == round(6000 * 1.3 * 1.19)
+        assert problemas_en_controles(app.page) == []
+        guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
+        assert guardado["mercado"]["1"]["resumen"]["mediana"] == 2300          # quedó guardado
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []

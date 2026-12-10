@@ -7,6 +7,7 @@ conocidas no se vuelven a consultar. El seguimiento (nueva / vista / postular /
 descartada) es solo local: la API no permite postular, eso se hace en mercadopublico.cl.
 """
 import asyncio
+import json
 from datetime import datetime, timedelta
 
 import flet as ft
@@ -14,12 +15,14 @@ import flet as ft
 from components.custom_buttons import boton_cargar_datos
 from components.loading import Loading
 from logger_config import get_logger
+from modules.mercado_publico import presupuesto as pres
 from modules.mercado_publico import revision
+from modules.servidor.components import presupuesto_mp
 from modules.servidor.models import OportunidadMP
 from pages.generic_page import GenericPage
 from utilities import pendientes, servicios
 from utilities.conditions import Conditions
-from utilities.flet_compat import abrir_unico, abrir_dialogo, cerrar_dialogo, tarea_async
+from utilities.flet_compat import abrir_unico, abrir_dialogo, cerrar_dialogo, en_pagina, tarea_async
 
 logger = get_logger(__name__)
 
@@ -59,7 +62,7 @@ class MercadoPublicoPage(GenericPage):
         self.display_btn_desactivar = False
         self.loading = Loading(self.page, open=False)
         self.conditions = Conditions(
-            fields_order=["seguimiento", "fuente", "codigo", "fecha_cierre", "nombre", "organismo", "comuna",
+            fields_order=["seguimiento", "fuente", "codigo", "fecha_cierre", "entrega", "nombre", "organismo", "comuna",
                           "monto", "coincidencias", "productos", "primera_vez"],
             fields_conditions_display={
                 "seguimiento": lambda obj: {"bgcolor": _COLOR_SEGUIMIENTO.get(obj.seguimiento,
@@ -86,11 +89,11 @@ class MercadoPublicoPage(GenericPage):
     # ── botones y acciones ──
     def build_custom_buttons(self):
         self.switch_todas = ft.Switch(
-            value=self.ver_todas,
+            label="Solo activas",
+            value=not self.ver_todas,
             on_change=lambda e: self.toggle_todas(),
             label_position=ft.LabelPosition.LEFT,
-            thumb_icon=ft.Icons.HISTORY,
-            tooltip="Mostrar también las cerradas y las descartadas",
+            tooltip="Encendido: oculta las que ya cerraron y las descartadas",
         )
         return [
             boton_cargar_datos(lambda e: self.revisar_ahora(), text="Revisar ahora",
@@ -100,6 +103,8 @@ class MercadoPublicoPage(GenericPage):
 
     def build_custom_actions(self):
         return [
+            {"text": "Armar presupuesto", "icon": ft.Icons.REQUEST_QUOTE,
+             "function": lambda seleccion: self.armar_presupuesto(seleccion)},
             {"text": "Ver detalle", "icon": ft.Icons.PREVIEW,
              "function": lambda seleccion: self.ver_detalle(seleccion)},
             {"text": "Abrir en Mercado Público", "icon": ft.Icons.OPEN_IN_NEW,
@@ -131,10 +136,22 @@ class MercadoPublicoPage(GenericPage):
             abrir_unico(self.page, ft.SnackBar(ft.Text(str(e)), bgcolor=ft.Colors.ERROR, duration=10000))
             return
         self.cancel_selection()
-        zona = ", ".join(config.comunas) if config.comunas else "todas las comunas"
+        zona = ", ".join(c.title() for c in config.comunas[:3]) + (" y alrededores" if len(config.comunas) > 3
+                                                                    else "") if config.comunas else "todo Chile"
+        inicio = datetime.now()
         self.loading.show(f"Revisando Mercado Público ({zona})...")
+
+        async def mostrar(texto):
+            segundos = int((datetime.now() - inicio).total_seconds())
+            self.loading.txt_message.value = f"{texto}\n{segundos // 60}:{segundos % 60:02d} min"
+            if en_pagina(self.loading.txt_message):
+                self.loading.txt_message.update()
+
+        def progreso(texto):            # se llama desde el hilo de la revisión
+            self.page.run_task(mostrar, texto)
+
         try:
-            resumen = await asyncio.to_thread(revision.revisar, config)
+            resumen = await asyncio.to_thread(revision.revisar, config, progreso=progreso)
         except Exception as e:  # noqa: BLE001
             logger.error("Error al revisar Mercado Público.", exc_info=True)
             self.loading.hide()
@@ -146,6 +163,46 @@ class MercadoPublicoPage(GenericPage):
         abrir_unico(self.page, ft.SnackBar(
             ft.Text(resumen.texto()), duration=10000,
             bgcolor=ft.Colors.ERROR if resumen.errores and not resumen.total else None))
+
+    # ── presupuesto ──
+    def armar_presupuesto(self, seleccion):
+        """Abre el presupuesto guardado; si no hay, lo arma (búsqueda + IA + Odoo)."""
+        if not seleccion:
+            return
+        o = OportunidadMP.objects.get(id=seleccion[0].id)
+        try:
+            guardado = json.loads(o.presupuesto) if o.presupuesto else None
+        except ValueError:
+            guardado = None
+        if guardado:
+            self._abrir_presupuesto(o, guardado)
+        else:
+            self._armar(o)
+
+    @tarea_async
+    async def _armar(self, o):
+        self.loading.show(f"Buscando en el catálogo los productos pedidos en {o.codigo}...")
+        try:
+            borrador = await asyncio.to_thread(pres.armar, o)
+            o.presupuesto = json.dumps(borrador, ensure_ascii=False)
+            await asyncio.to_thread(o.save, update_fields=["presupuesto"])
+        except Exception as e:  # noqa: BLE001
+            logger.error("Error al armar el presupuesto de %s.", o.codigo, exc_info=True)
+            self.loading.hide()
+            abrir_unico(self.page, ft.SnackBar(ft.Text(f"No se pudo armar el presupuesto: {e}"),
+                                               bgcolor=ft.Colors.ERROR))
+            return
+        self.loading.hide()
+        self._marcar_vistas([o])
+        self._abrir_presupuesto(o, borrador)
+
+    def _abrir_presupuesto(self, o, borrador):
+        def guardar(p):
+            o.presupuesto = json.dumps(p, ensure_ascii=False)
+            o.save(update_fields=["presupuesto"])
+            abrir_unico(self.page, ft.SnackBar(ft.Text(f"Presupuesto de {o.codigo} guardado")))
+
+        presupuesto_mp.abrir(self.page, o, borrador, guardar, lambda: self._armar(o))
 
     # ── seguimiento ──
     def marcar(self, seleccion, seguimiento):
@@ -177,6 +234,13 @@ class MercadoPublicoPage(GenericPage):
         monto = f"${o.monto:,.0f}".replace(",", ".") if o.monto else "sin monto informado"
         cierre = o.fecha_cierre.strftime("%d-%m-%Y %H:%M") if o.fecha_cierre else "?"
         lineas = [p.strip() for p in (o.productos or "").split(";") if p.strip()]
+        try:
+            datos = json.loads(o.datos) if o.datos else {}
+        except ValueError:
+            datos = {}
+        plazo, direccion = revision.entrega(o.fuente, datos)
+        if o.fuente == revision.LICITACION:
+            plazo = (plazo + " (el plazo de entrega está en las bases, en los adjuntos de la ficha)").strip()
 
         def fila(etiqueta, valor):
             return ft.Row([ft.Text(etiqueta, weight=ft.FontWeight.BOLD, width=110),
@@ -191,6 +255,8 @@ class MercadoPublicoPage(GenericPage):
                 fila("Comuna", o.comuna or o.region),
                 fila("Monto", monto),
                 fila("Cierre", cierre),
+                fila("Entrega", plazo),
+                fila("Dirección", direccion),
                 fila("Palabras", o.coincidencias),
                 ft.Divider(),
                 ft.Text(f"Productos pedidos ({len(lineas)})", weight=ft.FontWeight.BOLD),

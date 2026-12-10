@@ -479,6 +479,8 @@ class OportunidadMP(models.Model):
                              is_sortable=True, is_searchable=True)
     fecha_cierre = CustomDateTimeField(verbose_name="Cierre", null=True, blank=True, column_width=150,
                                        is_sortable=True)
+    # Compra Ágil: "5 días" (plazo de la API). Licitación: "Ver bases · adj. 27-01-2027"
+    entrega = CustomCharField(max_length=60, verbose_name="Entrega", default="", blank=True, column_width=170)
     nombre = CustomCharField(max_length=500, verbose_name="Nombre", default="", column_width=380,
                              is_sortable=True, is_searchable=True)
     organismo = CustomCharField(max_length=255, verbose_name="Organismo", default="", blank=True,
@@ -500,6 +502,9 @@ class OportunidadMP(models.Model):
     ultima_vez = CustomDateTimeField(verbose_name="Última revisión", null=True, blank=True, hidden=True)
     # respuesta completa de la API (JSON), para armar presupuestos sin volver a consultarla
     datos = CustomCharField(max_length=200000, verbose_name="Datos API", default="", blank=True, hidden=True)
+    # borrador de presupuesto (JSON de modules/mercado_publico/presupuesto.py), editable en la pantalla
+    presupuesto = CustomCharField(max_length=200000, verbose_name="Presupuesto", default="", blank=True,
+                                  hidden=True)
 
     def __str__(self):
         return f"{self.codigo} · {self.nombre}"
