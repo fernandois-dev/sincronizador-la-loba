@@ -667,3 +667,93 @@ def test_dialogo_precios_de_referencia(monkeypatch, errores_log):
 
     asyncio.run(prueba())
     assert [r.getMessage() for r in errores_log] == []
+
+
+# ─────────────────────────────────────────────────────────── buscar otro producto
+def _productos_odoo():
+    from modules.servidor.models import OdooProducto
+    OdooProducto.objects.filter(id__in=[501, 502, 503, 504]).delete()
+    for i, nombre, codigo, barra, precio in [
+            (501, "DILUYENTE ACRILICO BIDON 5 L", "QUIMICA090", "7801234500011", 15990),
+            (502, "DILUYENTE ACRILICO BOT. 1 L", "QUIMICA042", "", 3800),
+            (503, "DILUYENTE ACRILICO 1/4 GL", "QUIMICA0425", "", 1990),
+            (504, "LIJA AGUA N°120", "LIJ-120", "", 490)]:
+        OdooProducto.objects.create(id=i, name=nombre, default_code=codigo, barcode=barra, list_price=precio)
+
+
+def test_buscar_producto_por_codigo_y_nombre():
+    _productos_odoo()
+    nada = lambda texto, limite: SimpleNamespace(candidatos=[], relevancia_baja=True)
+    leer = lambda ids: [{"id": i, "qty_available": 7, "list_price": None} for i in ids]
+    costos = lambda ids: {501: {"costo": 9000, "fecha": "2026-11-01", "proveedor": "Q"}}
+
+    ops, aviso = pres.buscar_producto("quimica090", buscar=nada, leer=leer, ultimas_compras=costos)
+    assert [o["codigo"] for o in ops] == ["QUIMICA090"] and aviso == ""          # código exacto (sin mayúsculas)
+    assert ops[0]["stock"] == 7 and ops[0]["costo"] == 9000 and ops[0]["precio"] == 15990
+    assert [o["id"] for o in pres.buscar_producto("7801234500011", buscar=nada, leer=leer)[0]] == [501]   # barras
+    assert [o["codigo"] for o in pres.buscar_producto("QUIMICA04", buscar=nada, leer=leer)[0]] == \
+        ["QUIMICA042", "QUIMICA0425"]                                                # comienzo del código
+
+    por_nombre = lambda texto, limite: SimpleNamespace(relevancia_baja=False, candidatos=[
+        SimpleNamespace(id=502, nombre="DILUYENTE ACRILICO BOT. 1 L", codigo="QUIMICA042", precio=3800, similitud=.7),
+        SimpleNamespace(id=501, nombre="DILUYENTE ACRILICO BIDON 5 L", codigo="QUIMICA090", precio=15990, similitud=.8)])
+    ops, _ = pres.buscar_producto("diluyente bidon", buscar=por_nombre, leer=leer)
+    assert [o["id"] for o in ops] == [502, 501]                                     # sin código: por nombre
+    assert pres.buscar_producto("   ")[0] == []
+
+
+def test_usar_opcion_agrega_sin_duplicar():
+    linea = {"n": 1, "opciones": [{"id": 1, "precio": 10}, {"id": 2, "precio": 20}], "id": 1, "precio": 10}
+    pres.usar_opcion(linea, {"id": 2, "precio": 25.4})
+    assert [o["id"] for o in linea["opciones"]] == [2, 1] and linea["id"] == 2 and linea["precio"] == 25
+    assert (linea["origen"], linea["confianza"]) == ("manual", "alta")
+
+
+def test_dialogo_buscar_otro_producto(monkeypatch, errores_log):
+    from modules.servidor.components.presupuesto_mp import DialogoPresupuesto, textos as textos_de
+    from modules.servidor.models import OportunidadMP
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    OportunidadMP.objects.all().delete()
+    o = _oportunidad(datos=json.dumps(DATOS_CA), monto=5000000)
+    real = pres.armar
+    monkeypatch.setattr(pagina_mp.pres, "armar", lambda op: real(
+        op, buscar=buscar_falso, leer=leer_falso, ultimas_compras=lambda ids: {},
+        completar=respuesta_ia([{"n": 1, "id": 101, "cantidad": 300, "confianza": "media"}])))
+    bidon = {"id": 501, "nombre": "DILUYENTE ACRILICO BIDON 5 L", "codigo": "QUIMICA090", "precio": 15990,
+             "similitud": 1.0, "stock": 3, "costo": 9000}
+    monkeypatch.setattr(pres, "buscar_producto", lambda texto: ([bidon], ""))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        pagina.armar_presupuesto([o])
+        await app.esperar(0.5)
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoPresupuesto))
+        f = dlg._filas[1]
+        dlg._abrir_busqueda(1)
+        assert f["panel_busqueda"].visible
+        await dlg._buscar(1, "QUIMICA090")
+        await app.esperar()
+        assert "QUIMICA090" in textos_de(f["resultados"]) and "stock 3" in textos_de(f["resultados"])
+        assert problemas_en_controles(app.page) == []
+        dlg._usar(1, bidon)
+        await app.esperar()
+        linea = dlg._linea(1)
+        assert linea["id"] == 501 and linea["precio"] == 15990 and not f["panel_busqueda"].visible
+        assert f["producto"].value == "501" and "Elegido a mano." in textos_de(f["conf"])
+        assert "Costo $9.000 neto" in textos_de(f["pildoras"])
+        dlg._cambiar_numero(1, "cantidad", "60")                   # 300 L = 60 bidones de 5 L
+        assert dlg.kpi["total"].valor.value == "$" + f"{60 * 15990 + 20 * 6990:,}".replace(",", ".")
+        dlg._guardar()
+        await app.esperar()
+        guardado = json.loads(OportunidadMP.objects.get(id=o.id).presupuesto)
+        assert guardado["lineas"][0]["id"] == 501 and guardado["lineas"][0]["opciones"][0]["id"] == 501
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []
