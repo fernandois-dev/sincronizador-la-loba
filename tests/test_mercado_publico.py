@@ -757,3 +757,87 @@ def test_dialogo_buscar_otro_producto(monkeypatch, errores_log):
 
     asyncio.run(prueba())
     assert [r.getMessage() for r in errores_log] == []
+
+
+# ─────────────────────────────────────────────────────────── configurar ticket desde la app
+@pytest.fixture
+def env_mp(monkeypatch, tmp_path):
+    """Carpeta de datos temporal con un .env que ya tiene otras claves."""
+    monkeypatch.setenv("GESTOR_ROOT", str(tmp_path))
+    for k in ("MP_TICKET", "MP_COMUNAS", "MP_REGION"):
+        monkeypatch.setenv(k, "x")        # registra el valor original para restaurarlo al final
+        monkeypatch.delenv(k)
+    (tmp_path / ".env").write_text("IA_MODELO=openai/gpt-oss-120b\nML_CLIENT_ID=123\nMP_TICKET=viejo\n",
+                                   encoding="utf-8")
+    return tmp_path / ".env"
+
+
+def test_guardar_config_no_toca_otras_claves(env_mp):
+    revision.guardar_config("AAAA-BBBB-1234", "Talca,  Molina ,")
+    texto = env_mp.read_text(encoding="utf-8")
+    assert "IA_MODELO=openai/gpt-oss-120b" in texto and "ML_CLIENT_ID=123" in texto
+    assert "MP_TICKET=AAAA-BBBB-1234" in texto and "viejo" not in texto and "MP_COMUNAS=Talca, Molina" in texto
+    c = revision.leer_config()
+    assert c.ticket == "AAAA-BBBB-1234" and c.comunas == ["Talca", "Molina"]
+    revision.guardar_config("AAAA-BBBB-1234", "")                   # vacío = vuelve a Talca y alrededores
+    assert "MP_COMUNAS" not in env_mp.read_text(encoding="utf-8")
+    assert revision.leer_config().comunas == list(ZONA_TALCA)
+    assert revision.valores_config()["MP_TICKET"] == "AAAA-BBBB-1234"
+
+
+def test_probar_ticket():
+    ok = cliente({"codigo=": _lic("1080936-53-LP26", "x", "Talca")})
+    assert "funciona" in revision.probar_ticket("T", ok)
+    invalido = ClienteMP("T", pausa=0, abrir=lambda req, timeout=None: Resp(
+        json.dumps({"Codigo": 203, "Mensaje": "Ticket no válido."}).encode()))     # respuesta real (HTTP 203)
+    with pytest.raises(ErrorMP) as e:
+        revision.probar_ticket("malo", invalido)
+    assert "Ticket no válido" in str(e.value)
+    with pytest.raises(ErrorMP):
+        revision.probar_ticket("  ")
+
+
+def test_oportunidades_sin_ticket_abre_configuracion(env_mp, monkeypatch, errores_log):
+    from modules.servidor.components.config_mp import DialogoConfigMP, ticket_oculto
+    from modules.servidor.pages import mercado_publico_page as pagina_mp
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    env_mp.write_text("IA_MODELO=x\n", encoding="utf-8")                # sin MP_TICKET, como tras actualizar
+    revisiones = []
+    monkeypatch.setattr(pagina_mp.revision, "revisar",
+                        lambda config, horas=48, progreso=None: revisiones.append(config.ticket) or revision.Resumen())
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/mercado_publico/oportunidades")
+        await app.esperar()
+        pagina = app.page.controls[0].control_page.content
+        await pagina.revisar_ahora.ahora(pagina)
+        await app.esperar()
+        dlg = next(d for d in app.page._dialogs.controls if d.open and isinstance(d, DialogoConfigMP))
+        assert problemas_en_controles(app.page) == []
+        assert revisiones == []
+
+        dlg.probar = lambda t: (_ for _ in ()).throw(ErrorMP("203: Ticket no válido."))
+        dlg.txt_ticket.value = "malo"
+        await dlg.probar_ahora()
+        assert "Ticket no válido" in dlg.estado.controls[-1].value
+
+        dlg.probar = lambda t: "El ticket funciona"
+        dlg.txt_ticket.value = "BUENO-1234"
+        await dlg.probar_ahora()
+        assert "funciona" in dlg.estado.controls[-1].value
+        dlg.guardar()
+        await app.esperar(0.5)
+        assert "MP_TICKET=BUENO-1234" in env_mp.read_text(encoding="utf-8") and "IA_MODELO=x" in env_mp.read_text(encoding="utf-8")
+        assert revisiones == ["BUENO-1234"]                              # al guardar, sigue con la revisión
+
+        app.ir("/sistema/configuracion")                                 # la sección muestra el ticket oculto
+        await app.esperar()
+        conf = app.page.controls[0].control_page.content
+        assert conf.txt_mp.value.startswith("Ticket " + ticket_oculto("BUENO-1234"))
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []

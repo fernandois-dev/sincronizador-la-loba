@@ -1,9 +1,11 @@
 import flet as ft
-from utilities.flet_compat import PaginaFija, abrir_dialogo
+from utilities.flet_compat import PaginaFija, abrir_dialogo, en_pagina
 import configparser
 import os
 
 from modules.servidor.printer import get_impresoras_disponibles
+from modules.mercado_publico import revision as revision_mp
+from modules.servidor.components import config_mp
 from utilities import carpeta_datos
 
 # from components.custom_input import CustomToast
@@ -113,6 +115,20 @@ class ServerConfigPage(PaginaFija, ft.Container):
             spacing=8,
         )
 
+        # Mercado Público: ticket de la API (vive en el .env, que las actualizaciones no tocan)
+        self.txt_mp = ft.Text("", size=11, color=ft.Colors.GREY_500)
+        self._actualizar_estado_mp()
+        seccion_mp = ft.Row(
+            controls=[
+                ft.Icon(ft.Icons.GAVEL, color=ft.Colors.INDIGO_400),
+                ft.Column([ft.Text("Mercado Público", size=14), self.txt_mp], spacing=2, expand=True),
+                ft.Button(content="Configurar…", icon=ft.Icons.KEY,
+                          on_click=lambda e: config_mp.abrir(self.page, al_guardar=self._refrescar_mp)),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=12,
+        )
+
         # Layout de la ventana
         self.content = ft.Column(
             controls=[
@@ -129,6 +145,9 @@ class ServerConfigPage(PaginaFija, ft.Container):
                 ft.Divider(),
                 ft.Text("Impresora", size=16, weight=ft.FontWeight.W_600),
                 self.dd_impresora,
+                ft.Divider(),
+                ft.Text("Integraciones", size=16, weight=ft.FontWeight.W_600),
+                seccion_mp,
                 ft.Divider(),
                 ft.Text("Reportes", size=16, weight=ft.FontWeight.W_600),
                 ft.Row(
@@ -158,6 +177,19 @@ class ServerConfigPage(PaginaFija, ft.Container):
             spacing=20,
             width=440,
         )
+
+    def _actualizar_estado_mp(self):
+        valores = revision_mp.valores_config()
+        if valores["MP_TICKET"]:
+            comunas = valores["MP_COMUNAS"] or "Talca y alrededores"
+            self.txt_mp.value = f"Ticket {config_mp.ticket_oculto(valores['MP_TICKET'])} · comunas: {comunas}"
+        else:
+            self.txt_mp.value = "Sin ticket: la revisión de licitaciones y Compra Ágil no funciona"
+
+    def _refrescar_mp(self):
+        self._actualizar_estado_mp()
+        if en_pagina(self.txt_mp):
+            self.txt_mp.update()
 
     def _actualizar_estado_archivos(self):
         partes = []
