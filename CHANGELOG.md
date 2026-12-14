@@ -10,3 +10,4 @@
 ## [2026.12.10]
 - Caja → Cuadre de caja: resumen del día de la planilla "Caja La Loba - Ventas diarias" (pestaña dd-mm-aa): total general, Ferretería, Frenos, cantidad de ventas, Klap por empresa (monto y cantidad, con el cierre de lote anotado), efectivo y transferencias; y total y cantidad de ventas de Odoo con la diferencia. ID de la planilla en `server_settings.cfg [GOOGLE] caja`.
 - Cuadre de caja enfocado en la comparación: Planilla de caja y Odoo lado a lado con total y número de ventas, y la diferencia (planilla − Odoo) abajo. El detalle de la planilla (Ferretería, Frenos, efectivo y Klap por empresa) queda plegado en "Ver detalle".
+- Cuadre de caja: el detalle de la planilla incluye las transferencias (monto y número de ventas).

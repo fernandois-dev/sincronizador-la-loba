@@ -65,6 +65,7 @@ class ResumenEmpresa:
     ventas_klap: int = 0
     efectivo: float = 0
     transferencia: float = 0
+    ventas_transferencia: int = 0
     boletas: int = 0
     facturas: int = 0
 
@@ -138,6 +139,8 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
                 emp.ventas += 1
             if montos[_KLAP]:
                 emp.ventas_klap += 1
+            if montos[_TRANSFERENCIA]:
+                emp.ventas_transferencia += 1
             documento = str(celdas[_DOCUMENTO] or "").strip().upper()
             if documento.startswith("F"):
                 emp.facturas += 1

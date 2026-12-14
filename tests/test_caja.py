@@ -29,6 +29,7 @@ def test_resumen_de_la_planilla():
     assert (fer.total, fer.ventas, fer.klap, fer.ventas_klap) == (57200, 4, 13000, 2)
     assert (fer.efectivo, fer.transferencia, fer.boletas, fer.facturas) == (13200, 30000, 3, 1)
     assert fer.diferencia == 1000
+    assert fer.ventas_transferencia == 1 and fre.ventas_transferencia == 0
     assert (fre.total, fre.ventas, fre.klap, fre.ventas_klap, fre.efectivo) == (8500, 2, 6000, 1, 0)
     assert res.total == 65700 and res.ventas == 6 and res.efectivo == 13200 and res.transferencia == 30000
     assert (res.efectivo_contado, res.cierre_klap_ferreteria, res.cierre_klap_frenos) == (50000, 13000, 6000)
@@ -101,7 +102,7 @@ def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
             assert esperado in texto, (esperado, vistos)
         # detalle: Ferretería, Frenos, efectivo y Klap por empresa, plegado al entrar
         assert pagina.detalle.visible is False
-        for esperado in ("Ferretería", "Frenos", "Efectivo", "Klap Ferretería", "Klap Frenos",
+        for esperado in ("Ferretería", "Frenos", "Efectivo", "Transferencia", "$30.000", "Klap Ferretería", "Klap Frenos",
                          "contado: $5.000", "1 venta · cierre: $10.000", "1 venta · cierre: sin anotar"):
             assert esperado in texto, (esperado, vistos)
         await app.sesion.dispatch_event(pagina.btn_detalle._i, "click", None)
