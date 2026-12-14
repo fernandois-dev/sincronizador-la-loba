@@ -957,56 +957,28 @@ class OdooSyncManager:
                     "dias": []
                 }
 
-        ventas = OdooService.obtener_resumenes_ventas_rango(
-            productos=productos_ids,
-            fecha_desde=fecha_inicio_semana,
-            fecha_hasta=fecha_fin_semana,
+        # Mismo criterio que Odoo: total con IVA, órdenes confirmadas, día de Chile (no UTC).
+        por_dia = OdooService.get_ventas_por_dia(
+            fecha_inicio_semana, fecha_fin_semana, productos=productos_ids,
         )
 
         nombres_dias = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
         dias_map = {}
         for i in range(7):
             fecha_dia = fecha_inicio_semana + timedelta(days=i)
+            dia = por_dia.get(fecha_dia, {"total": 0, "ventas": 0})
             dias_map[fecha_dia] = {
                 "fecha": fecha_dia,
                 "dia": nombres_dias[i],
-                "cantidad_vendida": 0,
-                "total_ventas": 0,
-                "_ordenes_ids": set(),
+                "cantidad_vendida": dia["ventas"],
+                "total_ventas": dia["total"],
             }
-
-        for venta in ventas:
-            fecha_venta_str = str(venta.get('create_date') or '')
-            if not fecha_venta_str:
-                continue
-
-            try:
-                fecha_venta = datetime.strptime(fecha_venta_str[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-
-            if fecha_venta < fecha_inicio_semana or fecha_venta > fecha_fin_semana:
-                continue
-
-            order_info = venta.get('order_id')
-            order_id = order_info[0] if isinstance(order_info, list) and order_info else None
-
-            if order_id:
-                if order_id not in dias_map[fecha_venta]["_ordenes_ids"]:
-                    dias_map[fecha_venta]["_ordenes_ids"].add(order_id)
-                    dias_map[fecha_venta]["cantidad_vendida"] += 1
-            else:
-                dias_map[fecha_venta]["cantidad_vendida"] += 1
-
-            dias_map[fecha_venta]["total_ventas"] += float(venta.get('price_subtotal', 0) or 0)
 
         anio_iso, semana_iso, _ = fecha_inicio_semana.isocalendar()
 
         dias_limpios = []
         for i in range(7):
-            dia_data = dict(dias_map[fecha_inicio_semana + timedelta(days=i)])
-            dia_data.pop("_ordenes_ids", None)
-            dias_limpios.append(dia_data)
+            dias_limpios.append(dict(dias_map[fecha_inicio_semana + timedelta(days=i)]))
 
         return {
             "anio": anio_iso,

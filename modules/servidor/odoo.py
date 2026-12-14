@@ -1749,6 +1749,74 @@ class OdooService:
         return {"total": sum(o["amount_total"] for o in ordenes), "ventas": len(ordenes)}
 
     @staticmethod
+    def agrupar_ventas_por_dia(filas: list, desde: date, hasta: date) -> dict:
+        """
+        Agrupa ventas por día de Chile. Pura (sin Odoo), para poder probarla.
+        `filas`: dicts con "order_id" (int), "date_order" ("YYYY-MM-DD HH:MM:SS" en UTC,
+        como lo entrega Odoo) y "monto" (con IVA).
+        Retorna {fecha: {"total": float, "ventas": int}} con todos los días del rango.
+        """
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+
+        tz = ZoneInfo("America/Santiago")
+        tz_utc = ZoneInfo("UTC")
+        dias = {desde + timedelta(days=i): {"total": 0.0, "ventas": 0, "_ordenes": set()}
+                for i in range((hasta - desde).days + 1)}
+        for fila in filas:
+            if not fila.get("date_order"):
+                continue
+            fecha = (datetime.strptime(fila["date_order"], "%Y-%m-%d %H:%M:%S")
+                     .replace(tzinfo=tz_utc).astimezone(tz).date())
+            dia = dias.get(fecha)
+            if dia is None:
+                continue
+            dia["total"] += float(fila.get("monto") or 0)
+            dia["_ordenes"].add(fila.get("order_id"))
+        for dia in dias.values():
+            dia["ventas"] = len(dia.pop("_ordenes"))
+        return dias
+
+    @staticmethod
+    def get_ventas_por_dia(desde: date, hasta: date, productos: list = None) -> dict:
+        """
+        Total (con IVA) y cantidad de órdenes de venta confirmadas por día de Chile,
+        con el mismo criterio que Odoo y el cuadre de caja (sale.order.amount_total,
+        estado sale/done, date_order convertido de UTC a America/Santiago).
+        Con `productos` (ids de product.product) suma solo esas líneas (price_total).
+        Retorna {fecha: {"total": float, "ventas": int}}.
+        """
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+
+        tz = ZoneInfo("America/Santiago")
+        tz_utc = ZoneInfo("UTC")
+        formato = "%Y-%m-%d %H:%M:%S"
+        inicio = datetime(desde.year, desde.month, desde.day, tzinfo=tz).astimezone(tz_utc).strftime(formato)
+        fin_dia = hasta + timedelta(days=1)
+        fin = datetime(fin_dia.year, fin_dia.month, fin_dia.day, tzinfo=tz).astimezone(tz_utc).strftime(formato)
+        dominio_orden = [["date_order", ">=", inicio], ["date_order", "<", fin],
+                         ["state", "in", ["sale", "done"]]]
+
+        ordenes = models.execute_kw(
+            db, uid, password, "sale.order", "search_read",
+            [dominio_orden], {"fields": ["id", "date_order", "amount_total"]},
+        )
+        if productos is None:
+            filas = [{"order_id": o["id"], "date_order": o["date_order"], "monto": o["amount_total"]}
+                     for o in ordenes]
+        else:
+            fecha_orden = {o["id"]: o["date_order"] for o in ordenes}
+            lineas = models.execute_kw(
+                db, uid, password, "sale.order.line", "search_read",
+                [[["order_id", "in", list(fecha_orden)], ["product_id", "in", productos]]],
+                {"fields": ["order_id", "price_total"]},
+            ) if fecha_orden and productos else []
+            filas = [{"order_id": l["order_id"][0], "date_order": fecha_orden.get(l["order_id"][0]),
+                      "monto": l["price_total"]} for l in lineas]
+        return OdooService.agrupar_ventas_por_dia(filas, desde, hasta)
+
+    @staticmethod
     def get_movimientos_producto(producto_nombre, limit=25):
         """
         Obtiene los últimos movimientos de stock completados para un producto dado su nombre.

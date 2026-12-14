@@ -54,7 +54,12 @@ class NavigationItem(PaginaFija, ft.Container):
             [
                 ft.Container(width=indent), # Indentation container
                 ft.Row(
-                    [ft.Icon(self.icon, color=self.color), ft.Text(self.text)],
+                    [
+                        ft.Icon(self.icon, color=self.color),
+                        # Una sola línea; si no cabe, termina en "…" y el nombre completo sale al pasar el mouse
+                        ft.Text(self.text, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                                no_wrap=True, tooltip=self.text, expand=True),
+                    ],
                     expand=True,
                     alignment=ft.MainAxisAlignment.START,
                 ),
