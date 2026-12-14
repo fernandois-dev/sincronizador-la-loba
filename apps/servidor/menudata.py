@@ -193,7 +193,7 @@ class MenuData:
                     ),
                     ControlGroup(
                         name="stock/registro",
-                        label="Registro de Movimientos",
+                        label="Reg. Movimientos",
                         icon=ft.Icons.HISTORY,
                         selected_icon=ft.Icons.HISTORY,
                     ),
@@ -234,31 +234,31 @@ class MenuData:
                 children=[
                     ControlGroup(
                         name="reportes/venta_ultimos_meses",
-                        label="Reporte de Ventas últimos meses",
+                        label="Rep. Ventas meses",
                         icon=ft.Icons.STORAGE,
                         selected_icon=ft.Icons.STORAGE_OUTLINED,
                     ),
                     ControlGroup(
                         name="reportes/ventas_semanales",
-                        label="Reporte de Ventas por semana",
+                        label="Rep. Ventas semana",
                         icon=ft.Icons.BAR_CHART,
                         selected_icon=ft.Icons.BAR_CHART,
                     ),
                     ControlGroup(
                         name="reportes/compras",
-                        label="Reporte de Compras",
+                        label="Rep. Compras",
                         icon=ft.Icons.SHOPPING_BAG_SHARP,
                         selected_icon=ft.Icons.SHOPPING_BAG_SHARP,
                     ),
                     ControlGroup(
                         name="reportes/movimientos",
-                        label="Reporte de Movimientos",
+                        label="Rep. Movimientos",
                         icon=ft.Icons.SWAP_HORIZ,
                         selected_icon=ft.Icons.SWAP_HORIZ,
                     ),
                     ControlGroup(
                         name="reportes/stock",
-                        label="Reporte de Stock",
+                        label="Rep. Stock",
                         icon=ft.Icons.STORAGE,
                         selected_icon=ft.Icons.STORAGE_OUTLINED,
                     ),

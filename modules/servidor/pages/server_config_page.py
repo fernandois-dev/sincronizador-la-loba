@@ -176,7 +176,10 @@ class ServerConfigPage(PaginaFija, ft.Container):
             ],
             spacing=20,
             width=440,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
         )
+        self.expand = True
 
     def _actualizar_estado_mp(self):
         valores = revision_mp.valores_config()
