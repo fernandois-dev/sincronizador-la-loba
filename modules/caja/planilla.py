@@ -2,7 +2,7 @@
 
 Estructura (v2) de cada pestaña de día, con nombre dd-mm-aa:
 - Ferretería en A:F y Frenos en H:M, encabezados en la fila 4, ventas desde la fila 5:
-  Código Odoo | Monto total | Transferencia | Klap | Efectivo | Tipo documento (B/F).
+  Folio (n° de boleta o factura) | Monto total | Transferencia | Klap | Efectivo | Documento (B/F).
 - Cada empresa tiene su propia máquina Klap.
 - Cuadro CIERRE DE CAJA en O1:P13; se anotan a mano P8 (efectivo contado),
   P10 (cierre de lote Klap Ferretería) y P12 (cierre de lote Klap Frenos).
@@ -25,7 +25,7 @@ RANGO_CIERRE = "P8:P12"
 EMPRESAS = {"ferreteria": 0, "frenos": 7}            # A y H
 NOMBRES = {"ferreteria": "Ferretería", "frenos": "Frenos"}
 # columnas dentro del bloque
-_CODIGO, _MONTO, _TRANSFERENCIA, _KLAP, _EFECTIVO, _DOCUMENTO = range(6)
+_FOLIO, _MONTO, _TRANSFERENCIA, _KLAP, _EFECTIVO, _DOCUMENTO = range(6)
 _LETRAS = "ABCDEFGHIJKLM"
 
 
