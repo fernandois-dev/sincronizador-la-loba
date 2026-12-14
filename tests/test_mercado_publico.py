@@ -841,3 +841,92 @@ def test_oportunidades_sin_ticket_abre_configuracion(env_mp, monkeypatch, errore
 
     asyncio.run(prueba())
     assert [r.getMessage() for r in errores_log] == []
+
+
+# ─────────────────────────────────────────────────────────── filtro editable
+def test_filtro_texto_ida_y_vuelta():
+    original = Filtro()
+    copia = Filtro.desde_textos(**original.a_textos())
+    assert (copia.palabras, copia.fuertes, copia.negativas, copia.duras) == \
+        (original.palabras, original.fuertes, original.negativas, original.duras)
+    f = Filtro.desde_textos("candado, +ferreter*\n\npintur*\nCANDADO", "servicio*", "!medic*")
+    assert f.palabras == ["candado", "ferreter*", "pintur*"] and f.fuertes == ["ferreter*"]
+    assert f.negativas == ["servicio*"] and f.duras == ["medic*"]
+
+
+def test_filtro_explica_la_decision():
+    f = Filtro()
+    assert f.explicar("Adquisición de pinturas") == (True, "Entra: pintur.")
+    assert f.explicar("Servicio de alimentación")[0] is False
+    entra, motivo = f.explicar("SERVICIO DE MANTENCIÓN ELÉCTRICA, materiales eléctricos")
+    assert not entra and "servicio" in motivo
+    entra, motivo = f.explicar("Servicio de suministro de pinturas")
+    assert entra and "suministro" in motivo
+    assert f.explicar("Artículos de ferretería para hospital")[1].startswith("Entra por palabra fuerte")
+    assert f.explicar("Clavos endomedulares")[1].startswith("No entra: tiene “endomedular")
+    assert f.explicar("Pasajes aéreos") == (False, "No entra: no tiene ninguna palabra del rubro.")
+
+
+def test_filtro_guardado_se_usa_al_revisar(env_mp):
+    assert not revision.filtro_personalizado() and revision.cargar_filtro().palabras == Filtro().palabras
+    revision.guardar_filtro(Filtro.desde_textos("toner*", "", ""))
+    assert revision.filtro_personalizado()
+    activas = {"Listado": [{"CodigoExterno": "T-1", "Nombre": "Adquisición de tóner"},
+                           {"CodigoExterno": "P-1", "Nombre": "Adquisición de pinturas"}]}
+    mp = cliente({"codigo=T-1": _lic("T-1", "Adquisición de tóner", "Talca"), "estado=activas": activas,
+                  "compra-agil?": _lista_ca()})
+    almacen = AlmacenMemoria()
+    r = revision.revisar(revision.ConfigMP(ticket="T"), cliente=mp, almacen=almacen)
+    assert r.nuevas[revision.LICITACION] == 1 and list(almacen.ops) == [(revision.LICITACION, "T-1")]
+    (env_mp.parent / revision.ARCHIVO_FILTRO).write_text("{dañado", encoding="utf-8")
+    assert revision.cargar_filtro().palabras == Filtro().palabras        # dañado → por defecto
+    revision.guardar_filtro(None)
+    assert not revision.filtro_personalizado()
+
+
+def test_dialogo_edita_y_prueba_el_filtro(env_mp, errores_log):
+    from modules.servidor.components.config_mp import DialogoConfigMP
+    from tests.apoyo import abrir_app, problemas_en_controles
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/sistema/configuracion")
+        await app.esperar()
+        dlg = DialogoConfigMP(app.page)
+        app.page.show_dialog(dlg)
+        await app.esperar()
+        assert problemas_en_controles(app.page) == []
+        assert dlg.txt_palabras.value.startswith("+ferreter*") and dlg.txt_origen_filtro.value == "Listas por defecto"
+
+        dlg.txt_palabras.value += "\ntoner*"
+        dlg.txt_prueba.value = "Adquisición de tóner para impresoras"
+        dlg._probar_filtro()
+        assert dlg.txt_resultado_prueba.value == "✓ Entra: toner."
+        dlg.txt_prueba.value = "Servicio de impresión"
+        dlg._probar_filtro()
+        assert dlg.txt_resultado_prueba.value.startswith("✗ No entra")
+
+        dlg.txt_ticket.value = "T-1234"
+        dlg.guardar()
+        await app.esperar()
+        assert "toner*" in revision.cargar_filtro().palabras
+
+        dlg2 = DialogoConfigMP(app.page)                                   # al reabrir: personalizado
+        assert dlg2.txt_origen_filtro.value == "Listas personalizadas" and "toner*" in dlg2.txt_palabras.value
+        dlg2._restaurar_filtro()
+        app.page.show_dialog(dlg2)
+        await app.esperar()
+        dlg2.guardar()
+        await app.esperar()
+        assert not revision.filtro_personalizado()                        # igual al de por defecto: sin copia
+
+        dlg3 = DialogoConfigMP(app.page)
+        dlg3.txt_ticket.value = "T-1234"
+        dlg3.txt_palabras.value = "  \n , "
+        dlg3.guardar()
+        assert "no puede quedar vacía" in dlg3.estado.controls[-1].value
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+    assert [r.getMessage() for r in errores_log] == []

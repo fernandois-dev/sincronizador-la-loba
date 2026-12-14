@@ -132,6 +132,44 @@ def guardar_config(ticket: str, comunas: str | None = None) -> None:
             os.environ.pop(clave, None)
 
 
+# ── filtro de palabras (no es secreto: va en un JSON aparte en la carpeta de datos) ──
+ARCHIVO_FILTRO = "mercado_publico_filtro.json"
+
+
+def _archivo_filtro():
+    from modules.mercadolibre.rutas import raiz
+    return raiz() / ARCHIVO_FILTRO
+
+
+def cargar_filtro() -> Filtro:
+    """El filtro guardado desde la app; si no hay (o está dañado), el que viene por defecto."""
+    ruta = _archivo_filtro()
+    if not ruta.exists():
+        return Filtro()
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return Filtro.desde_textos(datos.get("palabras", ""), datos.get("excluir", ""),
+                                   datos.get("excluir_siempre", "")) if datos.get("palabras") else Filtro()
+    except (ValueError, OSError) as e:
+        logger.warning("No se pudo leer %s (%s): se usa el filtro por defecto.", ruta.name, e)
+        return Filtro()
+
+
+def guardar_filtro(filtro: Filtro | None) -> None:
+    """Guarda el filtro; None vuelve al de por defecto (borra el archivo)."""
+    ruta = _archivo_filtro()
+    if filtro is None:
+        if ruta.exists():
+            ruta.unlink()
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(filtro.a_textos(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def filtro_personalizado() -> bool:
+    return _archivo_filtro().exists()
+
+
 # Licitación conocida para probar el ticket con una sola consulta liviana
 CODIGO_PRUEBA = "1080936-53-LP26"
 
@@ -342,7 +380,7 @@ def revisar(config: ConfigMP | None = None, horas: float = HORAS_COMPRA_AGIL, cl
     config = config or leer_config()
     mp = cliente or ClienteMP(config.ticket)
     almacen = almacen or AlmacenDjango()
-    filtro = filtro or Filtro()
+    filtro = filtro or cargar_filtro()
     resumen = Resumen()
     pasos = (
         (LICITACION, lambda: revisar_licitaciones(mp, filtro, almacen, config.regiones, config.zona,

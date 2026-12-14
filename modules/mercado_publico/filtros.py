@@ -107,3 +107,55 @@ class Filtro:
         if hay(self.negativas) and not hay(self.compra):
             return []
         return hallados
+
+    # ── edición desde la app (Configuración → Mercado Público → Qué buscar) ──
+    def a_textos(self) -> dict:
+        """Las tres listas como texto editable, una palabra por línea ('+' = fuerte)."""
+        fuertes = set(self.fuertes)
+        return {
+            "palabras": "\n".join(("+" + p) if p in fuertes else p for p in self.palabras),
+            "excluir": "\n".join(self.negativas),
+            "excluir_siempre": "\n".join(self.duras),
+        }
+
+    @classmethod
+    def desde_textos(cls, palabras: str, excluir: str = "", excluir_siempre: str = "") -> "Filtro":
+        """Inverso de a_textos. Acepta una por línea o separadas por coma; ignora vacíos y repetidos."""
+        def lista(texto):
+            vistos, salida = set(), []
+            for parte in re.split(r"[\n,;]+", texto or ""):
+                parte = re.sub(r"\s+", " ", parte).strip()
+                clave = normalizar(parte)
+                if parte and clave.strip("+*") and clave not in vistos:
+                    vistos.add(clave)
+                    salida.append(parte)
+            return salida
+
+        pos = lista(palabras)
+        fuertes = [p[1:].strip() for p in pos if p.startswith("+")]
+        return cls(palabras=[p.lstrip("+").strip() for p in pos], fuertes=fuertes,
+                   negativas=[p.lstrip("-").strip() for p in lista(excluir)],
+                   duras=[p.lstrip("!").strip() for p in lista(excluir_siempre)])
+
+    def explicar(self, texto: str) -> tuple[bool, str]:
+        """(entra, motivo) para mostrar por qué un nombre entra o no."""
+        t = normalizar(texto)
+        hallados = [p for p in self.palabras if re.search(_patron(p), t)]
+
+        def cuales(lista):
+            return [n for n in lista if re.search(_patron(n), t)]
+
+        if len(hallados) < self.minimo:
+            return False, "No entra: no tiene ninguna palabra del rubro."
+        lista = ", ".join(p.rstrip("*") for p in hallados)
+        if cuales(self.fuertes):
+            return True, f"Entra por palabra fuerte: {lista}."
+        if cuales(self.duras):
+            return False, f"No entra: tiene “{cuales(self.duras)[0].rstrip('*')}” (excluir siempre)."
+        if cuales(self.negativas):
+            if cuales(self.compra):
+                return True, (f"Entra: {lista}. Tiene “{cuales(self.negativas)[0].rstrip('*')}”, pero también "
+                              f"“{cuales(self.compra)[0].rstrip('*')}”.")
+            return False, (f"No entra: tiene “{cuales(self.negativas)[0].rstrip('*')}” y no dice suministro ni "
+                           f"adquisición.")
+        return True, f"Entra: {lista}."
