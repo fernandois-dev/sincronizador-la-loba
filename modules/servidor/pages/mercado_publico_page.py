@@ -17,7 +17,7 @@ from components.loading import Loading
 from logger_config import get_logger
 from modules.mercado_publico import presupuesto as pres
 from modules.mercado_publico import revision
-from modules.servidor.components import presupuesto_mp
+from modules.servidor.components import config_mp, presupuesto_mp
 from modules.servidor.models import OportunidadMP
 from pages.generic_page import GenericPage
 from utilities import pendientes, servicios
@@ -99,6 +99,8 @@ class MercadoPublicoPage(GenericPage):
             boton_cargar_datos(lambda e: self.revisar_ahora(), text="Revisar ahora",
                                tooltip="Busca licitaciones y Compras Ágiles nuevas en Mercado Público (F5)"),
             self.switch_todas,
+            ft.IconButton(ft.Icons.SETTINGS, tooltip="Configurar Mercado Público (ticket y comunas)",
+                          on_click=lambda e: config_mp.abrir(self.page)),
         ]
 
     def build_custom_actions(self):
@@ -132,8 +134,15 @@ class MercadoPublicoPage(GenericPage):
     async def revisar_ahora(self):
         try:
             config = revision.leer_config()
-        except (revision.ConfigMPError, ValueError) as e:
-            abrir_unico(self.page, ft.SnackBar(ft.Text(str(e)), bgcolor=ft.Colors.ERROR, duration=10000))
+        except revision.ConfigMPError:
+            # Sin ticket (p. ej. programa recién actualizado en otra computadora): se pide aquí mismo.
+            config_mp.abrir(self.page, al_guardar=lambda: self.revisar_ahora(),
+                            motivo="Para revisar Mercado Público falta el ticket de la API en esta computadora.")
+            return
+        except ValueError as e:
+            abrir_unico(self.page, ft.SnackBar(ft.Text(f"Revisa la configuración de Mercado Público: {e}"),
+                                               bgcolor=ft.Colors.ERROR, duration=10000))
+            config_mp.abrir(self.page)
             return
         self.cancel_selection()
         zona = ", ".join(c.title() for c in config.comunas[:3]) + (" y alrededores" if len(config.comunas) > 3

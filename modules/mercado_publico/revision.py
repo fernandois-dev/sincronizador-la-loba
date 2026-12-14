@@ -99,6 +99,90 @@ def entrega(fuente: str, datos: dict) -> tuple[str, str]:
     return plazo, datos.get("DireccionEntrega") or ""
 
 
+def _archivo_env():
+    from modules.mercadolibre.rutas import raiz
+    return raiz() / ".env"
+
+
+def valores_config() -> dict:
+    """MP_TICKET / MP_COMUNAS / MP_REGION tal como están (sin validar), para mostrarlos en pantalla."""
+    from dotenv import dotenv_values
+    ruta = _archivo_env()
+    valores = {k: v for k, v in (dotenv_values(ruta) if ruta.exists() else {}).items() if v is not None}
+    valores.update({k: v for k, v in os.environ.items() if k.startswith("MP_")})
+    return {k: (valores.get(k) or "").strip() for k in ("MP_TICKET", "MP_COMUNAS", "MP_REGION")}
+
+
+def guardar_config(ticket: str, comunas: str | None = None) -> None:
+    """Guarda el ticket (y las comunas) en el .env de la carpeta de datos, sin tocar las demás
+    claves. Ese archivo no lo reemplazan las actualizaciones del programa."""
+    from dotenv import set_key, unset_key
+    ruta = _archivo_env()
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.touch(exist_ok=True)
+    cambios = {"MP_TICKET": (ticket or "").strip()}
+    if comunas is not None:
+        cambios["MP_COMUNAS"] = ", ".join(c.strip() for c in comunas.split(",") if c.strip())
+    for clave, valor in cambios.items():
+        if valor:
+            set_key(str(ruta), clave, valor, quote_mode="never")
+            os.environ[clave] = valor            # el .env ya cargado al abrir no se relee solo
+        else:
+            unset_key(str(ruta), clave, quote_mode="never")
+            os.environ.pop(clave, None)
+
+
+# ── filtro de palabras (no es secreto: va en un JSON aparte en la carpeta de datos) ──
+ARCHIVO_FILTRO = "mercado_publico_filtro.json"
+
+
+def _archivo_filtro():
+    from modules.mercadolibre.rutas import raiz
+    return raiz() / ARCHIVO_FILTRO
+
+
+def cargar_filtro() -> Filtro:
+    """El filtro guardado desde la app; si no hay (o está dañado), el que viene por defecto."""
+    ruta = _archivo_filtro()
+    if not ruta.exists():
+        return Filtro()
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return Filtro.desde_textos(datos.get("palabras", ""), datos.get("excluir", ""),
+                                   datos.get("excluir_siempre", "")) if datos.get("palabras") else Filtro()
+    except (ValueError, OSError) as e:
+        logger.warning("No se pudo leer %s (%s): se usa el filtro por defecto.", ruta.name, e)
+        return Filtro()
+
+
+def guardar_filtro(filtro: Filtro | None) -> None:
+    """Guarda el filtro; None vuelve al de por defecto (borra el archivo)."""
+    ruta = _archivo_filtro()
+    if filtro is None:
+        if ruta.exists():
+            ruta.unlink()
+        return
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(filtro.a_textos(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def filtro_personalizado() -> bool:
+    return _archivo_filtro().exists()
+
+
+# Licitación conocida para probar el ticket con una sola consulta liviana
+CODIGO_PRUEBA = "1080936-53-LP26"
+
+
+def probar_ticket(ticket: str, cliente: ClienteMP | None = None) -> str:
+    """Hace una consulta para confirmar que el ticket funciona. Lanza ErrorMP si no."""
+    if not (ticket or "").strip():
+        raise ErrorMP("Escribe el ticket.")
+    mp = cliente or ClienteMP(ticket.strip(), reintentos=2, pausa=0)
+    mp.licitacion(CODIGO_PRUEBA)
+    return "El ticket funciona: Mercado Público respondió."
+
+
 # ─────────────────────────────────────────────────────────────── guardado
 def _fecha(valor) -> datetime | None:
     """Fechas de la API → hora de Chile sin zona (la base usa USE_TZ = False)."""
@@ -296,7 +380,7 @@ def revisar(config: ConfigMP | None = None, horas: float = HORAS_COMPRA_AGIL, cl
     config = config or leer_config()
     mp = cliente or ClienteMP(config.ticket)
     almacen = almacen or AlmacenDjango()
-    filtro = filtro or Filtro()
+    filtro = filtro or cargar_filtro()
     resumen = Resumen()
     pasos = (
         (LICITACION, lambda: revisar_licitaciones(mp, filtro, almacen, config.regiones, config.zona,
