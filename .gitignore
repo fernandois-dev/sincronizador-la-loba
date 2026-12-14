@@ -84,6 +84,8 @@ data/disabled_products.json
 # Mercado Libre: tokens de acceso (nunca subir a git)
 data/ml_tokens.json
 data/ml_tokens.tmp
+# Filtro de palabras de Mercado Público guardado desde la app (configuración local)
+mercado_publico_filtro.json
 
 # Índice de búsqueda por significado (se regenera con scripts/ia_rag2_indexar.py)
 data/ia/
