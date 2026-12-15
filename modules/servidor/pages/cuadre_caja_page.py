@@ -13,9 +13,9 @@ import flet as ft
 
 from components.custom_buttons import boton_cargar_datos
 from logger_config import get_logger
-from modules.caja import planilla
+from modules.caja import cruce as cruce_caja, planilla
 from modules.servidor.odoo import OdooService
-from utilities.flet_compat import PaginaFija, en_pagina, tarea_async
+from utilities.flet_compat import PaginaFija, abrir_dialogo, cerrar_dialogo, en_pagina, tarea_async
 
 logger = get_logger(__name__)
 
@@ -172,6 +172,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
     def construir(self, res, odoo):
         hay_planilla = isinstance(res, planilla.ResumenPlanilla)
         hay_odoo = isinstance(odoo, dict)
+        self.resumen = res if hay_planilla else None
 
         # Planilla de caja
         cuerpo = [titulo_recuadro("Planilla de caja", ft.Icons.TABLE_CHART, ACENTO_PLANILLA)]
@@ -239,6 +240,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                                                            color=VERDE if dif_ventas == 0 else ROJO)]),
                 ], spacing=48),
                 ft.Text(explicacion, size=12, color=color),
+                ft.Row([self._boton_diferencias()], alignment=ft.MainAxisAlignment.END),
             ]), ancho=ANCHO_RECUADRO * 2 + ESPACIO, borde=color))
             controles.append(ft.Text("Odoo todavía no separa Ferretería de Frenos: por ahora se compara el total "
                                      "del día.", size=11, italic=True, color=GRIS))
@@ -258,8 +260,135 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                     + ("..." if len(res.avisos) > 12 else ""), ft.Colors.AMBER_800, ft.Icons.WARNING_AMBER))
         return controles
 
+    # ── ver diferencias venta por venta ──
+    def _boton_diferencias(self):
+        self.btn_diferencias = ft.Button(content="Ver diferencias", icon=ft.Icons.COMPARE_ARROWS,
+                                         tooltip="Cruza venta por venta la planilla con las órdenes de Odoo",
+                                         on_click=lambda e: self.ver_diferencias())
+        return self.btn_diferencias
+
+    @tarea_async
+    async def ver_diferencias(self):
+        if self.resumen is None:
+            return
+        fecha, resumen = self.fecha, self.resumen
+        self.btn_diferencias.disabled = True
+        self.progreso.visible = True
+        self.page.update()
+        try:
+            ordenes = await asyncio.to_thread(OdooService.get_ordenes_dia, fecha)
+        except Exception as exc:
+            logger.warning("Cuadre de caja: no se pudieron leer las órdenes de Odoo", exc_info=exc)
+            abrir_dialogo(self.page, ft.SnackBar(ft.Text(f"No se pudo consultar Odoo: {exc}"),
+                                                 bgcolor=ft.Colors.ERROR))
+            return
+        finally:
+            self.btn_diferencias.disabled = False
+            self.progreso.visible = False
+            if en_pagina(self):
+                self.page.update()
+        resultado = cruce_caja.cruzar(resumen.detalle_ventas, ordenes)
+        self.dialogo = dialogo_diferencias(fecha, resultado, lambda e: cerrar_dialogo(self.page, self.dialogo))
+        abrir_dialogo(self.page, self.dialogo)
+
     def alternar_detalle(self, e=None):
         self.detalle.visible = not self.detalle.visible
         self.btn_detalle.content = "Ocultar detalle" if self.detalle.visible else "Ver detalle"
         self.btn_detalle.icon = ft.Icons.EXPAND_LESS if self.detalle.visible else ft.Icons.EXPAND_MORE
         self.page.update()
+
+
+# ───────────────────────────────────────────── ventana "Ver diferencias"
+def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None):
+    return ft.Container(
+        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+        border=ft.Border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        content=ft.Column(spacing=1, controls=[
+            ft.Row([ft.Text(titulo, size=13, weight=ft.FontWeight.W_600, expand=True),
+                    ft.Text(monto, size=13, weight=ft.FontWeight.BOLD, color=color_monto)]),
+            ft.Text(detalle, size=11, color=GRIS),
+            *([ft.Row([ft.Icon(ft.Icons.WARNING_AMBER, size=14, color=ft.Colors.AMBER_800),
+                       ft.Text(extra, size=11, color=ft.Colors.AMBER_800, expand=True)], spacing=4)]
+              if extra else []),
+        ]),
+    )
+
+
+def _seccion_diferencias(titulo, ayuda, icono, color, filas, subtotal):
+    if not filas:
+        return []
+    return [
+        ft.Row([ft.Icon(icono, size=18, color=color),
+                ft.Text(f"{titulo} ({len(filas)})", size=14, weight=ft.FontWeight.BOLD, color=color, expand=True),
+                ft.Text(subtotal, size=13, weight=ft.FontWeight.BOLD, color=color)], spacing=6),
+        ft.Text(ayuda, size=11, color=GRIS),
+        ft.Column(filas, spacing=0),
+    ]
+
+
+def _venta(v):
+    partes = [v.empresa, f"fila {v.fila}", v.medio or "sin medio de pago"]
+    if v.documento:
+        partes.append("factura" if v.documento == "F" else "boleta")
+    return " · ".join(partes)
+
+
+def _orden(o):
+    return " · ".join(x for x in (o.get("hora"), o.get("vendedor")) if x)
+
+
+def _sospechosos(o):
+    lineas = o.get("sospechosos") or []
+    return "; ".join(f"precio {pesos(precio) if precio >= 1 else precio} en {producto[:60]}"
+                     for producto, precio in lineas) or None
+
+
+def dialogo_diferencias(fecha, c, al_cerrar):
+    """Ventana con el cruce venta por venta (modules/caja/cruce.py)."""
+    def suma(valores):
+        return pesos(sum(valores))
+
+    solo_odoo = [_fila_diferencia(o["nombre"], _orden(o), pesos(o["monto"]), _sospechosos(o), ROJO)
+                 for o in c.solo_odoo]
+    solo_planilla = [_fila_diferencia(f"Folio {v.folio or 'sin folio'}", _venta(v), pesos(v.monto), None, ROJO)
+                     for v in c.solo_planilla]
+
+    def par(p):
+        signo = "+" if p.diferencia > 0 else ""
+        return _fila_diferencia(
+            f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
+            f"{_venta(p.venta)}  ·  planilla {pesos(p.venta.monto)} / Odoo {pesos(p.orden['monto'])}"
+            + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else ""),
+            f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden))
+
+    controles = [ft.Text(f"{ventas(c.exactos)} con su par exacto en Odoo.", size=13)]
+    if c.cuadra:
+        controles.append(mensaje("Todas las ventas cuadran una a una con Odoo.", VERDE, ft.Icons.CHECK_CIRCLE))
+    controles += _seccion_diferencias(
+        "Solo en Odoo", "Órdenes sin una venta de la planilla con un monto parecido: ¿ventas sin anotar?",
+        ft.Icons.STORE, ROJO, solo_odoo, suma(o["monto"] for o in c.solo_odoo))
+    controles += _seccion_diferencias(
+        "Solo en la planilla", "Ventas sin una orden de Odoo con un monto parecido: ¿cobradas sin pasar por Odoo?",
+        ft.Icons.TABLE_CHART, ROJO, solo_planilla, suma(v.monto for v in c.solo_planilla))
+    controles += _seccion_diferencias(
+        "Montos distintos", "Probablemente la misma venta, con otro precio en la caja que en Odoo "
+                            "(diferencia = planilla − Odoo).",
+        ft.Icons.COMPARE_ARROWS, ft.Colors.AMBER_800, [par(p) for p in c.distintos],
+        suma(p.diferencia for p in c.distintos))
+    controles += _seccion_diferencias(
+        "Redondeos", f"Diferencias de hasta {pesos(cruce_caja.REDONDEO)}: productos a granel (kilos, metros).",
+        ft.Icons.MORE_HORIZ, GRIS, [par(p) for p in c.redondeos], suma(p.diferencia for p in c.redondeos))
+    controles += [
+        ft.Divider(height=8),
+        ft.Text(f"Diferencia explicada: {pesos(c.diferencia_total)} (planilla − Odoo).", size=13,
+                weight=ft.FontWeight.BOLD),
+        ft.Text("Se empareja por monto, porque Odoo no guarda el folio de la boleta.", size=11, italic=True,
+                color=GRIS),
+    ]
+    return ft.AlertDialog(
+        modal=False,
+        title=ft.Text(f"Diferencias del {fecha.strftime('%d-%m-%Y')}"),
+        content=ft.Container(width=640, height=520,
+                             content=ft.Column(controles, spacing=10, scroll=ft.ScrollMode.AUTO)),
+        actions=[ft.TextButton("Cerrar", on_click=al_cerrar)],
+    )
