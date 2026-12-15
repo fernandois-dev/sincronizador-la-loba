@@ -2,7 +2,7 @@
 
 Estructura (v2) de cada pestaña de día, con nombre dd-mm-aa:
 - Ferretería en A:F y Frenos en H:M, encabezados en la fila 4, ventas desde la fila 5:
-  Código Odoo | Monto total | Transferencia | Klap | Efectivo | Tipo documento (B/F).
+  Folio (n° de boleta o factura) | Monto total | Transferencia | Klap | Efectivo | Documento (B/F).
 - Cada empresa tiene su propia máquina Klap.
 - Cuadro CIERRE DE CAJA en O1:P13; se anotan a mano P8 (efectivo contado),
   P10 (cierre de lote Klap Ferretería) y P12 (cierre de lote Klap Frenos).
@@ -25,7 +25,7 @@ RANGO_CIERRE = "P8:P12"
 EMPRESAS = {"ferreteria": 0, "frenos": 7}            # A y H
 NOMBRES = {"ferreteria": "Ferretería", "frenos": "Frenos"}
 # columnas dentro del bloque
-_CODIGO, _MONTO, _TRANSFERENCIA, _KLAP, _EFECTIVO, _DOCUMENTO = range(6)
+_FOLIO, _MONTO, _TRANSFERENCIA, _KLAP, _EFECTIVO, _DOCUMENTO = range(6)
 _LETRAS = "ABCDEFGHIJKLM"
 
 
@@ -76,6 +76,17 @@ class ResumenEmpresa:
 
 
 @dataclass
+class VentaPlanilla:
+    """Una venta (fila) de la planilla, para cruzarla con Odoo."""
+    fila: int
+    empresa: str          # "Ferretería" | "Frenos"
+    folio: str
+    monto: float
+    medio: str            # "Klap", "Efectivo", "Transferencia" o varios separados por " + "
+    documento: str        # "B", "F" o ""
+
+
+@dataclass
 class ResumenPlanilla:
     hoja: str
     ferreteria: ResumenEmpresa = field(default_factory=ResumenEmpresa)
@@ -86,6 +97,8 @@ class ResumenPlanilla:
     cierre_klap_frenos: float | None = None
     # celdas con texto donde iba un monto ("F8", ...), contadas como 0
     avisos: list = field(default_factory=list)
+    # cada venta con su fila y folio, para "Ver diferencias"
+    detalle_ventas: list = field(default_factory=list)
 
     def empresa(self, clave: str) -> ResumenEmpresa:
         return getattr(self, clave)
@@ -142,6 +155,15 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
             if montos[_TRANSFERENCIA]:
                 emp.ventas_transferencia += 1
             documento = str(celdas[_DOCUMENTO] or "").strip().upper()
+            if montos[_MONTO]:
+                medios = [nombre for col, nombre in ((_KLAP, "Klap"), (_EFECTIVO, "Efectivo"),
+                                                     (_TRANSFERENCIA, "Transferencia")) if montos[col]]
+                folio = celdas[_FOLIO]
+                if isinstance(folio, float) and folio.is_integer():
+                    folio = int(folio)
+                resumen.detalle_ventas.append(VentaPlanilla(
+                    fila=numero_fila, empresa=NOMBRES[clave], folio=str(folio or "").strip(),
+                    monto=montos[_MONTO], medio=" + ".join(medios), documento=documento[:1]))
             if documento.startswith("F"):
                 emp.facturas += 1
             elif documento.startswith("B"):

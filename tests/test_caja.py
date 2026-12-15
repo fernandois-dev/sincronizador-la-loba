@@ -166,3 +166,114 @@ def test_pantalla_sin_pestana_del_dia(errores_log, monkeypatch):
         assert app.errores_envio == [], app.errores_envio
 
     asyncio.run(prueba())
+
+
+def _orden(nombre, monto, hora="12:00", sospechosos=()):
+    return {"nombre": nombre, "monto": monto, "hora": hora, "cliente": "", "vendedor": "Ventas",
+            "sospechosos": list(sospechosos)}
+
+
+def test_cruce_venta_por_venta():
+    """El caso real del 14-12-2026: 106 ventas en la planilla, 107 en Odoo, $5.167 de diferencia."""
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+
+    res = planilla.resumir("14-12-26", [
+        _fila(["197600", 8500, "", 8500, "", "B"], ["197086", 8000, "", 8000, "", "B"]),
+        _fila(["197618", 6400, "", "", 6400, "B"], ["197093", 5500, "", 5500, "", "F"]),
+        _fila(["197643", 39250, "", 39250, "", "B"], ["197099", 6200, "", "", 6200, "B"]),
+        _fila(["197645", 6100, "", 6100, "", "B"]),
+        _fila(["197660", 1300, "", 1300, "", "B"]),
+        _fila(["197661", 0, "", "", "", ""]),                                   # anulada: no es venta
+    ], [])
+    assert [v.folio for v in res.detalle_ventas] == ["197600", "197086", "197618", "197093", "197643",
+                                                     "197099", "197645", "197660"]
+    assert res.detalle_ventas[1].empresa == "Frenos" and res.detalle_ventas[1].medio == "Klap"
+    ordenes = [_orden("S1", 8500), _orden("S36560", 7900), _orden("S36587", 5000), _orden("S36591", 6188),
+               _orden("S36598", 1, "14:33", [("GRATA CIRCULAR 3\"", 1.0)]), _orden("S36599", 39244),
+               _orden("S36602", 6070), _orden("S36612", 1200), _orden("S36635", 1980, "17:36")]
+    c = cruzar(res.detalle_ventas, ordenes)
+    assert c.exactos == 1
+    assert [(p.venta.folio, p.orden["nombre"], p.diferencia) for p in c.redondeos] == [
+        ("197643", "S36599", 6), ("197099", "S36591", 12), ("197645", "S36602", 30)]
+    assert [(p.venta.folio, p.orden["nombre"], p.diferencia) for p in c.distintos] == [
+        ("197093", "S36587", 500), ("197086", "S36560", 100), ("197660", "S36612", 100)]
+    assert [v.folio for v in c.solo_planilla] == ["197618"]          # el $1 no se empareja con $6.400
+    assert [o["nombre"] for o in c.solo_odoo] == ["S36598", "S36635"]
+    assert c.diferencia_total == res.total - sum(o["monto"] for o in ordenes) == 5167
+    assert not c.cuadra
+
+
+def test_cruce_que_cuadra():
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+
+    res = planilla.resumir("x", [_fila(["1", 1000, "", 1000, "", "B"]), _fila(["2", 1000, "", "", 1000, "B"])], [])
+    c = cruzar(res.detalle_ventas, [_orden("S2", 1000), _orden("S1", 1000)])
+    assert c.cuadra and c.exactos == 2 and c.diferencia_total == 0
+
+
+def test_ordenes_dia_en_odoo(monkeypatch):
+    from modules.servidor import odoo
+
+    llamadas = []
+
+    class Falso:
+        def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            llamadas.append((modelo, args))
+            if modelo == "sale.order":
+                return [{"id": 7, "name": "S7", "amount_total": 1.0, "date_order": "2026-12-14 17:33:00",
+                         "partner_id": [1, "Consumidor Final"], "user_id": [2, "ADMIN"]},
+                        {"id": 8, "name": "S8", "amount_total": 1980.0, "date_order": "2026-12-14 20:36:27",
+                         "partner_id": False, "user_id": False}]
+            return [{"order_id": [7, "S7"], "name": "GRATA CIRCULAR 3\"\nTRUPER", "price_unit": 1.0}]
+
+    monkeypatch.setattr(odoo, "models", Falso())
+    ordenes = odoo.OdooService.get_ordenes_dia(date(2026, 12, 14))
+    assert ordenes == [
+        {"nombre": "S7", "monto": 1.0, "hora": "14:33", "cliente": "Consumidor Final", "vendedor": "ADMIN",
+         "sospechosos": [("GRATA CIRCULAR 3\"", 1.0)]},
+        {"nombre": "S8", "monto": 1980.0, "hora": "17:36", "cliente": "", "vendedor": "", "sospechosos": []},
+    ]
+    assert ["order_id", "in", [7, 8]] in llamadas[1][1][0]
+
+
+def test_pantalla_ver_diferencias(errores_log, monkeypatch):
+    from modules.caja import planilla
+    from modules.servidor.odoo import OdooService
+
+    res = planilla.resumir("14-12-26", [
+        _fila(["197600", 8500, "", 8500, "", "B"], ["197093", 5500, "", 5500, "", "F"]),
+        _fila(["197618", 6400, "", "", 6400, "B"]),
+    ], [])
+    ordenes = [_orden("S1", 8500), _orden("S36587", 5000), _orden("S36598", 1, "14:33", [("GRATA CIRCULAR", 1.0)]),
+               _orden("S36635", 1980, "17:36")]
+    monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
+    monkeypatch.setattr(OdooService, "get_ventas_dia",
+                        staticmethod(lambda fecha: {"total": sum(o["monto"] for o in ordenes), "ventas": 4}))
+    monkeypatch.setattr(OdooService, "get_ordenes_dia", staticmethod(lambda fecha: ordenes))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/caja/cuadre")
+        pagina = app.page.controls[0].control_page.content
+        for _ in range(30):
+            await app.esperar(0.1)
+            if getattr(pagina, "btn_diferencias", None) is not None:
+                break
+        await app.sesion.dispatch_event(pagina.btn_diferencias._i, "click", None)
+        for _ in range(30):
+            await app.esperar(0.1)
+            if getattr(pagina, "dialogo", None) is not None:
+                break
+        vistos = " | ".join(_textos(pagina.dialogo, []) + [pagina.dialogo.title.value])
+        for esperado in ("Diferencias del", "1 venta con su par exacto", "Solo en Odoo (2)", "S36598",
+                         "precio $1 en GRATA CIRCULAR", "S36635", "Solo en la planilla (1)", "Folio 197618",
+                         "Montos distintos (1)", "Folio 197093  ·  Odoo S36587", "+$500",
+                         "Diferencia explicada: $4.919"):
+            assert esperado in vistos, (esperado, vistos)
+        assert problemas_en_controles(app.page) == []
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())

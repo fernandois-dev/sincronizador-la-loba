@@ -1817,6 +1817,53 @@ class OdooService:
         return OdooService.agrupar_ventas_por_dia(filas, desde, hasta)
 
     @staticmethod
+    def get_ordenes_dia(fecha: date, precio_sospechoso: float = 10) -> list:
+        """
+        Órdenes de venta confirmadas de un día de Chile, una por una, para "Ver diferencias"
+        del cuadre de caja. Cada una: {"nombre", "monto", "hora" (HH:MM de Chile), "cliente",
+        "vendedor", "sospechosos": [(producto, precio unitario)]}; `sospechosos` son las líneas
+        con precio unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1: precio mal puesto).
+        """
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+
+        tz = ZoneInfo("America/Santiago")
+        tz_utc = ZoneInfo("UTC")
+        inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=tz)
+        fin = inicio + timedelta(days=1)
+        formato = "%Y-%m-%d %H:%M:%S"
+        ordenes = models.execute_kw(
+            db, uid, password, "sale.order", "search_read",
+            [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+              ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
+              ["state", "in", ["sale", "done"]]]],
+            {"fields": ["name", "amount_total", "date_order", "partner_id", "user_id"], "order": "date_order"},
+        )
+        sospechosos = {}
+        if ordenes:
+            lineas = models.execute_kw(
+                db, uid, password, "sale.order.line", "search_read",
+                [[["order_id", "in", [o["id"] for o in ordenes]],
+                  ["price_unit", ">", 0], ["price_unit", "<", precio_sospechoso]]],
+                {"fields": ["order_id", "name", "price_unit"]},
+            )
+            for linea in lineas:
+                producto = (linea["name"] or "").split("\n")[0]
+                sospechosos.setdefault(linea["order_id"][0], []).append((producto, linea["price_unit"]))
+        resultado = []
+        for o in ordenes:
+            hora = datetime.strptime(o["date_order"], formato).replace(tzinfo=tz_utc).astimezone(tz)
+            resultado.append({
+                "nombre": o["name"],
+                "monto": o["amount_total"],
+                "hora": hora.strftime("%H:%M"),
+                "cliente": o["partner_id"][1] if o.get("partner_id") else "",
+                "vendedor": o["user_id"][1] if o.get("user_id") else "",
+                "sospechosos": sospechosos.get(o["id"], []),
+            })
+        return resultado
+
+    @staticmethod
     def get_movimientos_producto(producto_nombre, limit=25):
         """
         Obtiene los últimos movimientos de stock completados para un producto dado su nombre.
