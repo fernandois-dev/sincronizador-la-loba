@@ -1,5 +1,7 @@
 """Cuadre de caja: resumen de la planilla diaria, consulta a Odoo y pantalla."""
 import asyncio
+
+import flet as ft
 from datetime import date
 
 from tests.apoyo import abrir_app, problemas_en_controles
@@ -226,16 +228,26 @@ def test_ordenes_dia_en_odoo(monkeypatch):
                          "partner_id": [1, "Consumidor Final"], "user_id": [2, "ADMIN"]},
                         {"id": 8, "name": "S8", "amount_total": 1980.0, "date_order": "2026-12-14 20:36:27",
                          "partner_id": False, "user_id": False}]
-            return [{"order_id": [7, "S7"], "name": "GRATA CIRCULAR 3\"\nTRUPER", "price_unit": 1.0}]
+            return [
+                {"order_id": [7, "S7"], "name": "GRATA CIRCULAR 3\"\nTRUPER", "product_uom_qty": 1.0,
+                 "price_unit": 1.0, "price_total": 1.0, "display_type": False},
+                {"order_id": [8, "S8"], "name": "Varios", "product_uom_qty": 0, "price_unit": 0,
+                 "price_total": 0, "display_type": "line_section"},
+                {"order_id": [8, "S8"], "name": "ELECTRODO E6011", "product_uom_qty": 0.44, "price_unit": 4500.0,
+                 "price_total": 1980.0, "display_type": False},
+            ]
 
     monkeypatch.setattr(odoo, "models", Falso())
     ordenes = odoo.OdooService.get_ordenes_dia(date(2026, 12, 14))
     assert ordenes == [
         {"nombre": "S7", "monto": 1.0, "hora": "14:33", "cliente": "Consumidor Final", "vendedor": "ADMIN",
+         "productos": [{"nombre": "GRATA CIRCULAR 3\"", "cantidad": 1.0, "precio": 1.0, "total": 1.0}],
          "sospechosos": [("GRATA CIRCULAR 3\"", 1.0)]},
-        {"nombre": "S8", "monto": 1980.0, "hora": "17:36", "cliente": "", "vendedor": "", "sospechosos": []},
+        {"nombre": "S8", "monto": 1980.0, "hora": "17:36", "cliente": "", "vendedor": "",
+         "productos": [{"nombre": "ELECTRODO E6011", "cantidad": 0.44, "precio": 4500.0, "total": 1980.0}],
+         "sospechosos": []},
     ]
-    assert ["order_id", "in", [7, 8]] in llamadas[1][1][0]
+    assert llamadas[1][1][0] == [["order_id", "in", [7, 8]]]          # una sola consulta de líneas
 
 
 def test_pantalla_ver_diferencias(errores_log, monkeypatch):
@@ -248,6 +260,8 @@ def test_pantalla_ver_diferencias(errores_log, monkeypatch):
     ], [])
     ordenes = [_orden("S1", 8500), _orden("S36587", 5000), _orden("S36598", 1, "14:33", [("GRATA CIRCULAR", 1.0)]),
                _orden("S36635", 1980, "17:36")]
+    ordenes[3]["productos"] = [{"nombre": "ELECTRODO E6011 3/32", "cantidad": 0.44, "precio": 4500.0,
+                                "total": 1980.0}]
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
     monkeypatch.setattr(OdooService, "get_ventas_dia",
                         staticmethod(lambda fecha: {"total": sum(o["monto"] for o in ordenes), "ventas": 4}))
@@ -272,7 +286,65 @@ def test_pantalla_ver_diferencias(errores_log, monkeypatch):
                          "Montos distintos (1)", "Folio 197093  ·  Odoo S36587", "+$500",
                          "Diferencia explicada: $4.919"):
             assert esperado in vistos, (esperado, vistos)
+        # los productos de la orden S36635 están ocultos hasta apretar su botón
+        boton = _buscar(pagina.dialogo, lambda c: isinstance(c, ft.TextButton) and c.content == "Ver 1 producto")
+        caja = _buscar(pagina.dialogo, lambda c: isinstance(c, ft.Container) and c.visible is False
+                       and "0,44 × ELECTRODO E6011 3/32" in _textos(c, []))
+        assert "$4.500 c/u" in _textos(caja, [])
+        await app.sesion.dispatch_event(boton._i, "click", None)
+        await app.esperar(0.2)
+        assert caja.visible is True and boton.content == "Ocultar 1 producto"
         assert problemas_en_controles(app.page) == []
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+
+
+def _buscar(c, condicion):
+    if condicion(c):
+        return c
+    for nombre in ("content", "controls"):
+        hijo = getattr(c, nombre, None)
+        for h in (hijo if isinstance(hijo, list) else [hijo]):
+            if h is not None and hasattr(h, "_i"):
+                encontrado = _buscar(h, condicion)
+                if encontrado is not None:
+                    return encontrado
+    return None
+
+
+def test_pantalla_dia_anterior_y_siguiente(errores_log, monkeypatch):
+    from datetime import timedelta
+    from modules.caja import planilla
+    from modules.servidor.odoo import OdooService
+
+    pedidas = []
+
+    def leer(fecha):
+        pedidas.append(fecha)
+        return planilla.resumir(planilla.nombre_hoja(fecha), [], [])
+
+    monkeypatch.setattr(planilla, "leer_dia", leer)
+    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 0, "ventas": 0}))
+
+    async def prueba():
+        hoy = date.today()
+        app = await abrir_app()
+        app.ir("/caja/cuadre")
+        await app.esperar(0.3)
+        pagina = app.page.controls[0].control_page.content
+        assert pagina.btn_siguiente.disabled                      # hoy: no hay día siguiente
+        pagina.mover_dia(-1)
+        await app.esperar(0.3)
+        assert pagina.fecha == hoy - timedelta(days=1) and pedidas[-1] == pagina.fecha
+        assert pagina.txt_fecha.value == pagina.fecha.strftime("%d/%m/%Y")
+        assert not pagina.btn_siguiente.disabled
+        pagina.atajos()["alt+arrowright"]()
+        await app.esperar(0.3)
+        assert pagina.fecha == hoy and pagina.btn_siguiente.disabled
+        pagina.mover_dia(1)                                       # no pasa de hoy
+        assert pagina.fecha == hoy
         await app.terminar()
         assert app.errores_envio == [], app.errores_envio
 
