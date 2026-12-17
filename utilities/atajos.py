@@ -24,6 +24,8 @@ DESCRIPCIONES = {
     "pagedown": "Página siguiente",
     "pageup": "Página anterior",
     "f8": "Volver al inicio",
+    "alt+arrowleft": "Día anterior",
+    "alt+arrowright": "Día siguiente",
 }
 
 
@@ -51,7 +53,7 @@ def atajos_de(pantalla) -> dict:
         return {}
 
 
-NOMBRES = {"pagedown": "Av Pág", "pageup": "Re Pág", "escape": "Esc"}
+NOMBRES = {"pagedown": "Av Pág", "pageup": "Re Pág", "escape": "Esc", "arrowleft": "←", "arrowright": "→"}
 
 
 def nombre_tecla(clave: str) -> str:

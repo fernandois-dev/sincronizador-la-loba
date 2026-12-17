@@ -1821,8 +1821,12 @@ class OdooService:
         """
         Órdenes de venta confirmadas de un día de Chile, una por una, para "Ver diferencias"
         del cuadre de caja. Cada una: {"nombre", "monto", "hora" (HH:MM de Chile), "cliente",
-        "vendedor", "sospechosos": [(producto, precio unitario)]}; `sospechosos` son las líneas
-        con precio unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1: precio mal puesto).
+        "vendedor", "productos": [{"nombre", "cantidad", "precio", "total"}],
+        "sospechosos": [(producto, precio unitario)], "creada": "dd-mm" o None}; `sospechosos`
+        son las líneas con precio unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1:
+        precio mal puesto). `creada` es el día en que se creó la orden cuando no es `fecha`: Odoo
+        cambia la fecha de la orden al confirmarla, así que una cotización de otro día confirmada
+        hoy cae en este día.
         """
         from zoneinfo import ZoneInfo
         from datetime import timedelta
@@ -1837,29 +1841,44 @@ class OdooService:
             [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
               ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
               ["state", "in", ["sale", "done"]]]],
-            {"fields": ["name", "amount_total", "date_order", "partner_id", "user_id"], "order": "date_order"},
+            {"fields": ["name", "amount_total", "date_order", "create_date", "partner_id", "user_id"],
+             "order": "date_order"},
         )
-        sospechosos = {}
+        productos = {}
         if ordenes:
             lineas = models.execute_kw(
                 db, uid, password, "sale.order.line", "search_read",
-                [[["order_id", "in", [o["id"] for o in ordenes]],
-                  ["price_unit", ">", 0], ["price_unit", "<", precio_sospechoso]]],
-                {"fields": ["order_id", "name", "price_unit"]},
+                [[["order_id", "in", [o["id"] for o in ordenes]]]],
+                {"fields": ["order_id", "name", "product_uom_qty", "price_unit", "price_total", "display_type"],
+                 "order": "order_id, sequence, id"},
             )
             for linea in lineas:
-                producto = (linea["name"] or "").split("\n")[0]
-                sospechosos.setdefault(linea["order_id"][0], []).append((producto, linea["price_unit"]))
+                if linea.get("display_type"):          # secciones y notas de la orden
+                    continue
+                productos.setdefault(linea["order_id"][0], []).append({
+                    "nombre": (linea["name"] or "").split("\n")[0],
+                    "cantidad": linea["product_uom_qty"],
+                    "precio": linea["price_unit"],
+                    "total": linea["price_total"],
+                })
         resultado = []
         for o in ordenes:
             hora = datetime.strptime(o["date_order"], formato).replace(tzinfo=tz_utc).astimezone(tz)
+            lista = productos.get(o["id"], [])
+            creada = None
+            if o.get("create_date"):
+                dia_creada = datetime.strptime(o["create_date"], formato).replace(tzinfo=tz_utc).astimezone(tz).date()
+                if dia_creada != fecha:
+                    creada = dia_creada.strftime("%d-%m")
             resultado.append({
                 "nombre": o["name"],
                 "monto": o["amount_total"],
                 "hora": hora.strftime("%H:%M"),
                 "cliente": o["partner_id"][1] if o.get("partner_id") else "",
                 "vendedor": o["user_id"][1] if o.get("user_id") else "",
-                "sospechosos": sospechosos.get(o["id"], []),
+                "productos": lista,
+                "sospechosos": [(l["nombre"], l["precio"]) for l in lista if 0 < l["precio"] < precio_sospechoso],
+                "creada": creada,
             })
         return resultado
 

@@ -103,6 +103,8 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
         self.txt_fecha = ft.TextField(value=self.fecha.strftime("%d/%m/%Y"), label="Día", width=130, height=38,
                                       text_size=13, read_only=True)
+        self.btn_siguiente = ft.IconButton(ft.Icons.CHEVRON_RIGHT, tooltip="Día siguiente (Alt+→)",
+                                           on_click=lambda e: self.mover_dia(1), disabled=True)
         self.date_picker = ft.DatePicker(
             first_date=datetime.datetime(2025, 1, 1),
             last_date=datetime.datetime(datetime.date.today().year + 1, 12, 31),
@@ -115,7 +117,10 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
         self.controls = [
             ft.Row([
+                ft.IconButton(ft.Icons.CHEVRON_LEFT, tooltip="Día anterior (Alt+←)",
+                              on_click=lambda e: self.mover_dia(-1)),
                 self.txt_fecha,
+                self.btn_siguiente,
                 ft.IconButton(ft.Icons.DATE_RANGE, tooltip="Elegir el día", on_click=self.abrir_calendario),
                 boton_cargar_datos(lambda e: self.cargar(), text="Actualizar",
                                    tooltip="Vuelve a leer la planilla de caja y Odoo (F5)"),
@@ -129,9 +134,23 @@ class CuadreCajaPage(PaginaFija, ft.Column):
         self.cargar()
 
     def atajos(self):
-        return {"f5": self.cargar}
+        return {"f5": self.cargar, "alt+arrowleft": lambda: self.mover_dia(-1),
+                "alt+arrowright": lambda: self.mover_dia(1)}
 
     # ── fecha ──
+    def poner_fecha(self, fecha):
+        self.fecha = fecha
+        self.txt_fecha.value = fecha.strftime("%d/%m/%Y")
+        self.btn_siguiente.disabled = fecha >= datetime.date.today()
+        self.cargar()
+
+    def mover_dia(self, dias):
+        """Día anterior (-1) o siguiente (+1); no pasa de hoy."""
+        nueva = self.fecha + datetime.timedelta(days=dias)
+        if nueva > datetime.date.today():
+            return
+        self.poner_fecha(nueva)
+
     def abrir_calendario(self, e=None):
         self.date_picker.value = self.fecha
         self.date_picker.open = True
@@ -140,9 +159,8 @@ class CuadreCajaPage(PaginaFija, ft.Column):
     def cambiar_fecha(self, e):
         if not e.control.value:
             return
-        self.fecha = e.control.value.date() if isinstance(e.control.value, datetime.datetime) else e.control.value
-        self.txt_fecha.value = self.fecha.strftime("%d/%m/%Y")
-        self.cargar()
+        self.poner_fecha(e.control.value.date() if isinstance(e.control.value, datetime.datetime)
+                         else e.control.value)
 
     # ── carga ──
     @tarea_async
@@ -299,19 +317,79 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
 
 # ───────────────────────────────────────────── ventana "Ver diferencias"
-def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None):
+def _cantidad_producto(c) -> str:
+    """2.0 → "2"; 0.35 → "0,35"."""
+    return f"{c:g}".replace(".", ",") if c != int(c) else str(int(c))
+
+
+def lista_productos(productos):
+    """Productos de una orden de Odoo: cantidad × nombre, precio unitario y total de la línea."""
+    filas = []
+    for prod in productos:
+        unidad = f"{pesos(prod['precio']) if prod['precio'] >= 1 else prod['precio']} c/u"
+        filas.append(ft.Row([
+            ft.Text(f"{_cantidad_producto(prod['cantidad'])} × {prod['nombre']}", size=11, expand=True),
+            ft.Text(unidad, size=11, color=GRIS),
+            ft.Text(pesos(prod["total"]), size=11, weight=ft.FontWeight.W_600, width=80,
+                    text_align=ft.TextAlign.RIGHT),
+        ], spacing=10))
+    if not filas:
+        filas.append(ft.Text("La orden no tiene productos.", size=11, color=GRIS))
     return ft.Container(
+        visible=False,
+        margin=ft.Margin.only(top=4),
+        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+        border_radius=6,
+        bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+        content=ft.Column(filas, spacing=3),
+    )
+
+
+def _aviso(icono, texto):
+    return ft.Row([ft.Icon(icono, size=14, color=ft.Colors.AMBER_800),
+                   ft.Text(texto, size=11, color=ft.Colors.AMBER_800, expand=True)], spacing=4)
+
+
+def _creada(o):
+    """Aviso para una orden de Odoo creada otro día (cotización confirmada después)."""
+    if not o.get("creada"):
+        return None
+    return f"creada el {o['creada']}: se confirmó en Odoo otro día; la venta puede estar en la planilla de ese día"
+
+
+def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None, productos=None, creada=None):
+    """Una fila de la ventana. Con `productos` (orden de Odoo) agrega el botón para verlos;
+    `creada` agrega el aviso de orden creada otro día."""
+    caja_productos = None
+    boton = None
+    if productos is not None:
+        caja_productos = lista_productos(productos)
+        n = len(productos)
+        texto = "1 producto" if n == 1 else f"{n} productos"
+
+        def alternar(e):
+            caja_productos.visible = not caja_productos.visible
+            boton.content = ("Ocultar " if caja_productos.visible else "Ver ") + texto
+            boton.icon = ft.Icons.EXPAND_LESS if caja_productos.visible else ft.Icons.EXPAND_MORE
+            e.control.page.update()
+
+        boton = ft.TextButton("Ver " + texto, icon=ft.Icons.EXPAND_MORE, on_click=alternar,
+                              style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=6),
+                                                   text_style=ft.TextStyle(size=11)))
+    fila = ft.Container(
         padding=ft.Padding.symmetric(horizontal=10, vertical=6),
         border=ft.Border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
         content=ft.Column(spacing=1, controls=[
             ft.Row([ft.Text(titulo, size=13, weight=ft.FontWeight.W_600, expand=True),
                     ft.Text(monto, size=13, weight=ft.FontWeight.BOLD, color=color_monto)]),
-            ft.Text(detalle, size=11, color=GRIS),
-            *([ft.Row([ft.Icon(ft.Icons.WARNING_AMBER, size=14, color=ft.Colors.AMBER_800),
-                       ft.Text(extra, size=11, color=ft.Colors.AMBER_800, expand=True)], spacing=4)]
-              if extra else []),
+            ft.Row([ft.Text(detalle, size=11, color=GRIS, expand=True), *([boton] if boton else [])],
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            *([_aviso(ft.Icons.EVENT, creada)] if creada else []),
+            *([_aviso(ft.Icons.WARNING_AMBER, extra)] if extra else []),
+            *([caja_productos] if caja_productos else []),
         ]),
     )
+    return fila
 
 
 def _seccion_diferencias(titulo, ayuda, icono, color, filas, subtotal):
@@ -348,7 +426,8 @@ def dialogo_diferencias(fecha, c, al_cerrar):
     def suma(valores):
         return pesos(sum(valores))
 
-    solo_odoo = [_fila_diferencia(o["nombre"], _orden(o), pesos(o["monto"]), _sospechosos(o), ROJO)
+    solo_odoo = [_fila_diferencia(o["nombre"], _orden(o), pesos(o["monto"]), _sospechosos(o), ROJO,
+                                  o.get("productos"), _creada(o))
                  for o in c.solo_odoo]
     solo_planilla = [_fila_diferencia(f"Folio {v.folio or 'sin folio'}", _venta(v), pesos(v.monto), None, ROJO)
                      for v in c.solo_planilla]
@@ -359,7 +438,8 @@ def dialogo_diferencias(fecha, c, al_cerrar):
             f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
             f"{_venta(p.venta)}  ·  planilla {pesos(p.venta.monto)} / Odoo {pesos(p.orden['monto'])}"
             + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else ""),
-            f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden))
+            f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden), productos=p.orden.get("productos"),
+            creada=_creada(p.orden))
 
     controles = [ft.Text(f"{ventas(c.exactos)} con su par exacto en Odoo.", size=13)]
     if c.cuadra:
