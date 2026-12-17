@@ -10,6 +10,9 @@ que se empareja por monto:
    - Más que eso, "montos distintos": precio cobrado distinto al de Odoo.
 3. Lo que no tiene pareja queda "solo en la planilla" o "solo en Odoo".
 
+Las órdenes creadas otro día (cotizaciones confirmadas después: Odoo les cambia la fecha al
+confirmarlas) se emparejan al final, así que si sobra una de un monto repetido, sobra esa.
+
 Además se marcan las órdenes de Odoo con algún producto de precio muy bajo (ej. $1),
 que casi siempre es un precio mal puesto.
 
@@ -59,8 +62,8 @@ def _cercanos(monto_planilla: float, monto_odoo: float) -> bool:
 def cruzar(ventas: list, ordenes: list) -> Cruce:
     """Empareja las ventas de la planilla con las órdenes de Odoo (ver el comentario del módulo)."""
     resultado = Cruce()
-    # 1. exactos (en orden de hora, para que los pares sean estables)
-    pendientes_odoo = sorted(ordenes, key=lambda o: o.get("hora") or "")
+    # 1. exactos (en orden de hora, para que los pares sean estables; las creadas otro día al final)
+    pendientes_odoo = sorted(ordenes, key=lambda o: (bool(o.get("creada")), o.get("hora") or ""))
     pendientes_planilla = []
     for venta in ventas:
         i = next((i for i, o in enumerate(pendientes_odoo) if round(o["monto"]) == round(venta.monto)), None)
@@ -74,7 +77,7 @@ def cruzar(ventas: list, ordenes: list) -> Cruce:
     candidatos = sorted(
         ((abs(v.monto - o["monto"]), iv, io) for iv, v in enumerate(pendientes_planilla)
          for io, o in enumerate(pendientes_odoo) if _cercanos(v.monto, o["monto"])),
-        key=lambda c: (c[0], c[1], c[2]),
+        key=lambda c: (c[0], bool(pendientes_odoo[c[2]].get("creada")), c[1], c[2]),
     )
     usadas_v, usadas_o = set(), set()
     for dif, iv, io in candidatos:

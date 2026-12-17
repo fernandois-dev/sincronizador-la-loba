@@ -345,8 +345,21 @@ def lista_productos(productos):
     )
 
 
-def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None, productos=None):
-    """Una fila de la ventana. Con `productos` (orden de Odoo) agrega el botón para verlos."""
+def _aviso(icono, texto):
+    return ft.Row([ft.Icon(icono, size=14, color=ft.Colors.AMBER_800),
+                   ft.Text(texto, size=11, color=ft.Colors.AMBER_800, expand=True)], spacing=4)
+
+
+def _creada(o):
+    """Aviso para una orden de Odoo creada otro día (cotización confirmada después)."""
+    if not o.get("creada"):
+        return None
+    return f"creada el {o['creada']}: se confirmó en Odoo otro día; la venta puede estar en la planilla de ese día"
+
+
+def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None, productos=None, creada=None):
+    """Una fila de la ventana. Con `productos` (orden de Odoo) agrega el botón para verlos;
+    `creada` agrega el aviso de orden creada otro día."""
     caja_productos = None
     boton = None
     if productos is not None:
@@ -371,9 +384,8 @@ def _fila_diferencia(titulo, detalle, monto, extra=None, color_monto=None, produ
                     ft.Text(monto, size=13, weight=ft.FontWeight.BOLD, color=color_monto)]),
             ft.Row([ft.Text(detalle, size=11, color=GRIS, expand=True), *([boton] if boton else [])],
                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            *([ft.Row([ft.Icon(ft.Icons.WARNING_AMBER, size=14, color=ft.Colors.AMBER_800),
-                       ft.Text(extra, size=11, color=ft.Colors.AMBER_800, expand=True)], spacing=4)]
-              if extra else []),
+            *([_aviso(ft.Icons.EVENT, creada)] if creada else []),
+            *([_aviso(ft.Icons.WARNING_AMBER, extra)] if extra else []),
             *([caja_productos] if caja_productos else []),
         ]),
     )
@@ -415,7 +427,7 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         return pesos(sum(valores))
 
     solo_odoo = [_fila_diferencia(o["nombre"], _orden(o), pesos(o["monto"]), _sospechosos(o), ROJO,
-                                  o.get("productos"))
+                                  o.get("productos"), _creada(o))
                  for o in c.solo_odoo]
     solo_planilla = [_fila_diferencia(f"Folio {v.folio or 'sin folio'}", _venta(v), pesos(v.monto), None, ROJO)
                      for v in c.solo_planilla]
@@ -426,7 +438,8 @@ def dialogo_diferencias(fecha, c, al_cerrar):
             f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
             f"{_venta(p.venta)}  ·  planilla {pesos(p.venta.monto)} / Odoo {pesos(p.orden['monto'])}"
             + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else ""),
-            f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden), productos=p.orden.get("productos"))
+            f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden), productos=p.orden.get("productos"),
+            creada=_creada(p.orden))
 
     controles = [ft.Text(f"{ventas(c.exactos)} con su par exacto en Odoo.", size=13)]
     if c.cuadra:

@@ -215,6 +215,23 @@ def test_cruce_que_cuadra():
     assert c.cuadra and c.exactos == 2 and c.diferencia_total == 0
 
 
+def test_cruce_deja_afuera_la_orden_creada_otro_dia():
+    """El caso real del 16-12-2026: 6 ventas de $6.400 en la planilla y 7 en Odoo; la que sobra es
+    la S36556, creada el 14-12 y confirmada el 16-12, aunque es la de hora más temprana."""
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+
+    res = planilla.resumir("16-12-26", [_fila([str(197749 + i), 6400, "", 6400, "", "B"]) for i in range(6)]
+                           + [_fila(["197800", 52000, "", 52000, "", "B"])], [])
+    ordenes = [_orden("S36556", 6400, "09:35")] + [_orden(f"S3674{i}", 6400, f"1{i}:00") for i in range(6)]
+    ordenes += [_orden("S36710", 52900, "09:25"), _orden("S36720", 52100, "10:00")]
+    ordenes[0]["creada"] = "14-12"
+    ordenes[-2]["creada"] = "15-12"
+    c = cruzar(res.detalle_ventas, ordenes)
+    assert [o["nombre"] for o in c.solo_odoo] == ["S36710", "S36556"]
+    assert [(p.venta.folio, p.orden["nombre"]) for p in c.distintos] == [("197800", "S36720")]
+
+
 def test_ordenes_dia_en_odoo(monkeypatch):
     from modules.servidor import odoo
 
@@ -225,9 +242,10 @@ def test_ordenes_dia_en_odoo(monkeypatch):
             llamadas.append((modelo, args))
             if modelo == "sale.order":
                 return [{"id": 7, "name": "S7", "amount_total": 1.0, "date_order": "2026-12-14 17:33:00",
+                         "create_date": "2026-12-14 02:10:00",      # 13-12 23:10 en Chile: otro día
                          "partner_id": [1, "Consumidor Final"], "user_id": [2, "ADMIN"]},
                         {"id": 8, "name": "S8", "amount_total": 1980.0, "date_order": "2026-12-14 20:36:27",
-                         "partner_id": False, "user_id": False}]
+                         "create_date": "2026-12-14 20:36:27", "partner_id": False, "user_id": False}]
             return [
                 {"order_id": [7, "S7"], "name": "GRATA CIRCULAR 3\"\nTRUPER", "product_uom_qty": 1.0,
                  "price_unit": 1.0, "price_total": 1.0, "display_type": False},
@@ -242,10 +260,10 @@ def test_ordenes_dia_en_odoo(monkeypatch):
     assert ordenes == [
         {"nombre": "S7", "monto": 1.0, "hora": "14:33", "cliente": "Consumidor Final", "vendedor": "ADMIN",
          "productos": [{"nombre": "GRATA CIRCULAR 3\"", "cantidad": 1.0, "precio": 1.0, "total": 1.0}],
-         "sospechosos": [("GRATA CIRCULAR 3\"", 1.0)]},
+         "sospechosos": [("GRATA CIRCULAR 3\"", 1.0)], "creada": "13-12"},
         {"nombre": "S8", "monto": 1980.0, "hora": "17:36", "cliente": "", "vendedor": "",
          "productos": [{"nombre": "ELECTRODO E6011", "cantidad": 0.44, "precio": 4500.0, "total": 1980.0}],
-         "sospechosos": []},
+         "sospechosos": [], "creada": None},
     ]
     assert llamadas[1][1][0] == [["order_id", "in", [7, 8]]]          # una sola consulta de líneas
 
@@ -262,6 +280,7 @@ def test_pantalla_ver_diferencias(errores_log, monkeypatch):
                _orden("S36635", 1980, "17:36")]
     ordenes[3]["productos"] = [{"nombre": "ELECTRODO E6011 3/32", "cantidad": 0.44, "precio": 4500.0,
                                 "total": 1980.0}]
+    ordenes[3]["creada"] = "12-12"
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
     monkeypatch.setattr(OdooService, "get_ventas_dia",
                         staticmethod(lambda fecha: {"total": sum(o["monto"] for o in ordenes), "ventas": 4}))
@@ -282,7 +301,7 @@ def test_pantalla_ver_diferencias(errores_log, monkeypatch):
                 break
         vistos = " | ".join(_textos(pagina.dialogo, []) + [pagina.dialogo.title.value])
         for esperado in ("Diferencias del", "1 venta con su par exacto", "Solo en Odoo (2)", "S36598",
-                         "precio $1 en GRATA CIRCULAR", "S36635", "Solo en la planilla (1)", "Folio 197618",
+                         "precio $1 en GRATA CIRCULAR", "S36635", "creada el 12-12: se confirmó en Odoo otro día", "Solo en la planilla (1)", "Folio 197618",
                          "Montos distintos (1)", "Folio 197093  ·  Odoo S36587", "+$500",
                          "Diferencia explicada: $4.919"):
             assert esperado in vistos, (esperado, vistos)

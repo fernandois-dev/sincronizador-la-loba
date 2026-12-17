@@ -1822,8 +1822,11 @@ class OdooService:
         Órdenes de venta confirmadas de un día de Chile, una por una, para "Ver diferencias"
         del cuadre de caja. Cada una: {"nombre", "monto", "hora" (HH:MM de Chile), "cliente",
         "vendedor", "productos": [{"nombre", "cantidad", "precio", "total"}],
-        "sospechosos": [(producto, precio unitario)]}; `sospechosos` son las líneas con precio
-        unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1: precio mal puesto).
+        "sospechosos": [(producto, precio unitario)], "creada": "dd-mm" o None}; `sospechosos`
+        son las líneas con precio unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1:
+        precio mal puesto). `creada` es el día en que se creó la orden cuando no es `fecha`: Odoo
+        cambia la fecha de la orden al confirmarla, así que una cotización de otro día confirmada
+        hoy cae en este día.
         """
         from zoneinfo import ZoneInfo
         from datetime import timedelta
@@ -1838,7 +1841,8 @@ class OdooService:
             [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
               ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
               ["state", "in", ["sale", "done"]]]],
-            {"fields": ["name", "amount_total", "date_order", "partner_id", "user_id"], "order": "date_order"},
+            {"fields": ["name", "amount_total", "date_order", "create_date", "partner_id", "user_id"],
+             "order": "date_order"},
         )
         productos = {}
         if ordenes:
@@ -1861,6 +1865,11 @@ class OdooService:
         for o in ordenes:
             hora = datetime.strptime(o["date_order"], formato).replace(tzinfo=tz_utc).astimezone(tz)
             lista = productos.get(o["id"], [])
+            creada = None
+            if o.get("create_date"):
+                dia_creada = datetime.strptime(o["create_date"], formato).replace(tzinfo=tz_utc).astimezone(tz).date()
+                if dia_creada != fecha:
+                    creada = dia_creada.strftime("%d-%m")
             resultado.append({
                 "nombre": o["name"],
                 "monto": o["amount_total"],
@@ -1869,6 +1878,7 @@ class OdooService:
                 "vendedor": o["user_id"][1] if o.get("user_id") else "",
                 "productos": lista,
                 "sospechosos": [(l["nombre"], l["precio"]) for l in lista if 0 < l["precio"] < precio_sospechoso],
+                "creada": creada,
             })
         return resultado
 
