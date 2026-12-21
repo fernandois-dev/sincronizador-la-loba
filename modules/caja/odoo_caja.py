@@ -9,6 +9,10 @@ con Efectivo, Tarjeta o Transferencia. Por eso:
 - el medio de pago es el método de pago de la caja (cada empresa tiene su máquina Klap, así que
   la tarjeta de una venta de Frenos es la máquina de Frenos).
 
+El cierre de caja sale de las sesiones del Punto de Venta que se cerraron ese día: apertura
+(cash_register_balance_start), esperado según Odoo (cash_register_balance_end) y efectivo contado
+al cerrar (cash_register_balance_end_real).
+
 Puro (sin red): OdooService.get_caja_dia lee Odoo y llama a `resumir`.
 """
 import unicodedata
@@ -19,6 +23,22 @@ from dataclasses import dataclass, field
 class Monto:
     total: float = 0
     ventas: int = 0
+
+
+@dataclass
+class CierreCaja:
+    """Una sesión de la caja de Odoo cerrada ese día."""
+    sesion: str               # "POS/00122"
+    apertura_hora: str        # "dd-mm HH:MM" (Chile)
+    cierre_hora: str          # "HH:MM" (Chile)
+    apertura: float = 0       # efectivo al abrir
+    esperado: float = 0       # apertura + efectivo cobrado ± movimientos, según Odoo
+    contado: float = 0        # efectivo contado al cerrar (cash_register_balance_end_real)
+
+    @property
+    def diferencia(self) -> float:
+        """Contado − esperado: negativo si falta plata."""
+        return self.contado - self.esperado
 
 
 @dataclass
@@ -35,6 +55,17 @@ class ResumenOdoo:
     tarjeta_ferreteria: Monto = field(default_factory=Monto)
     tarjeta_frenos: Monto = field(default_factory=Monto)
     otros_medios: dict = field(default_factory=dict)       # {nombre del método: Monto}
+    cierres: list = field(default_factory=list)            # [CierreCaja] cerradas ese día
+    caja_abierta: str | None = None                        # "POS/00121, abierta desde el 16-05"
+
+    @property
+    def efectivo_contado(self) -> float | None:
+        """Efectivo contado al cerrar la caja ese día (suma de los cierres), o None sin cierre."""
+        return sum(c.contado for c in self.cierres) if self.cierres else None
+
+    @property
+    def efectivo_esperado(self) -> float | None:
+        return sum(c.esperado for c in self.cierres) if self.cierres else None
 
     def empresa(self, clave: str) -> Monto:
         return getattr(self, clave)

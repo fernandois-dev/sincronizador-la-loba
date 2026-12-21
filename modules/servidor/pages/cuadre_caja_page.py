@@ -98,12 +98,27 @@ def detalle_odoo(odoo):
     lineas = [
         linea_detalle("Ferretería", odoo.ferreteria.total, ventas(odoo.ferreteria.ventas)),
         linea_detalle("Frenos", odoo.frenos.total, ventas(odoo.frenos.ventas)),
-        linea_detalle("Efectivo", odoo.efectivo.total, ventas(odoo.efectivo.ventas)),
+        linea_detalle("Efectivo", odoo.efectivo.total,
+                      f"{ventas(odoo.efectivo.ventas)} · "
+                      + ("caja sin cerrar" if odoo.efectivo_contado is None else
+                         _contra_cierre(odoo.efectivo_esperado, odoo.efectivo_contado, "contado al cierre"))),
         linea_detalle("Transferencia", odoo.transferencia.total, ventas(odoo.transferencia.ventas)),
         linea_detalle("Tarjeta (total)", odoo.tarjeta.total, ventas(odoo.tarjeta.ventas)),
         linea_detalle("Tarjeta Ferretería", odoo.tarjeta_ferreteria.total, ventas(odoo.tarjeta_ferreteria.ventas)),
         linea_detalle("Tarjeta Frenos", odoo.tarjeta_frenos.total, ventas(odoo.tarjeta_frenos.ventas)),
     ]
+    lineas.append(ft.Divider(height=4))
+    lineas.append(ft.Text("Cierre de caja", size=12, weight=ft.FontWeight.W_600, color=ACENTO_ODOO))
+    for c in odoo.cierres:
+        dif = c.diferencia
+        lineas.append(linea_detalle(
+            "Efectivo contado", c.contado,
+            f"{c.sesion} · abrió {c.apertura_hora}, cerró {c.cierre_hora} · apertura {pesos(c.apertura)} · "
+            f"esperado {pesos(c.esperado)}" + ("" if round(dif) == 0 else f" · dif. {pesos(dif)}"),
+            None if round(dif) == 0 else ROJO))
+    if not odoo.cierres:
+        lineas.append(ft.Text("La caja no se cerró este día"
+                              + (f" ({odoo.caja_abierta})." if odoo.caja_abierta else "."), size=11, color=GRIS))
     for nombre, m in odoo.otros_usuarios.items():
         lineas.append(linea_detalle(f"Usuario {nombre}", m.total,
                                     f"{ventas(m.ventas)} · no es de Ferretería ni de Frenos", ft.Colors.AMBER_800))
@@ -125,6 +140,9 @@ def tabla_por_medio(res, odoo):
         ("Klap Frenos", fre.klap, odoo.tarjeta_frenos.total),
     ]
 
+    contado_planilla, contado_odoo = res.efectivo_contado, odoo.efectivo_contado
+    filas.append(("Efectivo contado (cierre)", contado_planilla, contado_odoo))
+
     def celda(texto, ancho, negrita=False, color=None, alinear=ft.TextAlign.RIGHT):
         return ft.Text(texto, width=ancho, size=12, text_align=alinear, color=color,
                        weight=ft.FontWeight.W_600 if negrita else None)
@@ -132,6 +150,15 @@ def tabla_por_medio(res, odoo):
     controles = [ft.Row([celda("", 190, alinear=ft.TextAlign.LEFT), celda("Planilla", 120, color=GRIS),
                          celda("Odoo", 120, color=GRIS), celda("Diferencia", 120, color=GRIS)], spacing=8)]
     for etiqueta, de_planilla, de_odoo in filas:
+        if de_planilla is None or de_odoo is None:      # cierre sin anotar en la planilla o caja sin cerrar
+            controles.append(ft.Row([
+                celda(etiqueta, 190, alinear=ft.TextAlign.LEFT),
+                celda("sin anotar" if de_planilla is None else pesos(de_planilla), 120,
+                      color=GRIS if de_planilla is None else None),
+                celda("sin cierre" if de_odoo is None else pesos(de_odoo), 120,
+                      color=GRIS if de_odoo is None else None),
+                celda("—", 120, color=GRIS)], spacing=8))
+            continue
         dif = de_planilla - de_odoo
         controles.append(ft.Row([
             celda(etiqueta, 190, alinear=ft.TextAlign.LEFT), celda(pesos(de_planilla), 120),
