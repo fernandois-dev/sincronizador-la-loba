@@ -7,6 +7,12 @@ from datetime import date
 from tests.apoyo import abrir_app, problemas_en_controles
 
 
+def _odoo(total, n_ventas):
+    """Odoo de un día sin ventas en la caja: solo el total de las órdenes de venta."""
+    from modules.caja.odoo_caja import ResumenOdoo
+    return ResumenOdoo(total=total, ventas=n_ventas, desglose=False)
+
+
 def _fila(ferreteria=(), frenos=()):
     """Una fila de A:M: Ferretería en A:F, columna G vacía, Frenos en H:M."""
     izquierda = list(ferreteria) + [""] * (6 - len(ferreteria))
@@ -86,7 +92,7 @@ def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
         _fila(["S002", 30000, 30000, "", "", "F"]),
     ], [[5000], [], [10000], [], []])
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
-    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 45000, "ventas": 2}))
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(45000, 2)))
 
     async def prueba():
         app = await abrir_app()
@@ -124,7 +130,7 @@ def test_pantalla_cuadra(errores_log, monkeypatch):
 
     res = planilla.resumir("10-12-26", [_fila(["S001", 15000, 0, 15000, 0, "B"])], [])
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
-    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 15000, "ventas": 1}))
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(15000, 1)))
 
     async def prueba():
         app = await abrir_app()
@@ -150,7 +156,7 @@ def test_pantalla_sin_pestana_del_dia(errores_log, monkeypatch):
         raise planilla.HojaNoEncontrada("La planilla de caja no tiene la pestaña 10-12-26.")
 
     monkeypatch.setattr(planilla, "leer_dia", sin_hoja)
-    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 0, "ventas": 0}))
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(0, 0)))
 
     async def prueba():
         app = await abrir_app()
@@ -282,8 +288,7 @@ def test_pantalla_ver_diferencias(errores_log, monkeypatch):
                                 "total": 1980.0}]
     ordenes[3]["creada"] = "12-12"
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
-    monkeypatch.setattr(OdooService, "get_ventas_dia",
-                        staticmethod(lambda fecha: {"total": sum(o["monto"] for o in ordenes), "ventas": 4}))
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(sum(o["monto"] for o in ordenes), 4)))
     monkeypatch.setattr(OdooService, "get_ordenes_dia", staticmethod(lambda fecha: ordenes))
 
     async def prueba():
@@ -345,7 +350,7 @@ def test_pantalla_dia_anterior_y_siguiente(errores_log, monkeypatch):
         return planilla.resumir(planilla.nombre_hoja(fecha), [], [])
 
     monkeypatch.setattr(planilla, "leer_dia", leer)
-    monkeypatch.setattr(OdooService, "get_ventas_dia", staticmethod(lambda fecha: {"total": 0, "ventas": 0}))
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(0, 0)))
 
     async def prueba():
         hoy = date.today()
@@ -366,5 +371,142 @@ def test_pantalla_dia_anterior_y_siguiente(errores_log, monkeypatch):
         assert pagina.fecha == hoy
         await app.terminar()
         assert app.errores_envio == [], app.errores_envio
+
+    asyncio.run(prueba())
+
+
+# ───────────────────────────── caja de Odoo (Punto de Venta) por empresa y medio de pago
+def test_resumen_caja_odoo():
+    from modules.caja.odoo_caja import empresa_de_usuario, medio_de_pago, resumir
+
+    assert empresa_de_usuario("Venta Frenos") == "frenos"
+    assert empresa_de_usuario("Ventas Ferretería") == "ferreteria"
+    assert empresa_de_usuario("ADMIN") is None
+    assert medio_de_pago("Efectivo", "cash") == "efectivo"
+    assert medio_de_pago("Caja chica", "cash") == "efectivo"
+    assert medio_de_pago("Transferencia", "bank") == "transferencia"
+    assert medio_de_pago("Tarjeta", "bank") == "tarjeta"
+    assert medio_de_pago("Customer Account", "pay_later") is None
+
+    ordenes = [
+        {"id": 1, "monto": 10000, "usuario": "Ventas Ferreteria"},
+        {"id": 2, "monto": 20000, "usuario": "Venta Frenos"},
+        {"id": 3, "monto": 5000, "usuario": "Ventas Ferreteria"},
+        {"id": 4, "monto": 3000, "usuario": "ADMIN"},
+        {"id": 5, "monto": 0, "usuario": "Venta Frenos"},              # anulada: no es venta
+    ]
+    pagos = [
+        {"orden": 1, "metodo": "Efectivo", "tipo": "cash", "monto": 12000},
+        {"orden": 1, "metodo": "Efectivo", "tipo": "cash", "monto": -2000},     # vuelto
+        {"orden": 2, "metodo": "Tarjeta", "tipo": "bank", "monto": 15000},
+        {"orden": 2, "metodo": "Efectivo", "tipo": "cash", "monto": 5000},      # pago mixto
+        {"orden": 3, "metodo": "Tarjeta", "tipo": "bank", "monto": 5000},
+        {"orden": 4, "metodo": "Transferencia", "tipo": "bank", "monto": 3000},
+        {"orden": 5, "metodo": "Efectivo", "tipo": "cash", "monto": 0},
+    ]
+    r = resumir(ordenes, pagos)
+    assert (r.total, r.ventas) == (38000, 4)
+    assert (r.ferreteria.total, r.ferreteria.ventas) == (15000, 2)
+    assert (r.frenos.total, r.frenos.ventas) == (20000, 1)
+    assert {k: (m.total, m.ventas) for k, m in r.otros_usuarios.items()} == {"ADMIN": (3000, 1)}
+    assert (r.efectivo.total, r.efectivo.ventas) == (15000, 2)
+    assert (r.transferencia.total, r.transferencia.ventas) == (3000, 1)
+    assert (r.tarjeta.total, r.tarjeta.ventas) == (20000, 2)
+    assert (r.tarjeta_ferreteria.total, r.tarjeta_ferreteria.ventas) == (5000, 1)
+    assert (r.tarjeta_frenos.total, r.tarjeta_frenos.ventas) == (15000, 1)
+    assert r.otros_medios == {}
+    assert r.efectivo.total + r.transferencia.total + r.tarjeta.total == r.total
+
+
+def test_caja_dia_en_odoo(monkeypatch):
+    from modules.servidor import odoo
+
+    class Falso:
+        def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            if modelo == "pos.order":
+                assert ["state", "in", ["paid", "done", "invoiced"]] in args[0]
+                return [{"id": 1, "amount_total": 10000, "user_id": [2, "ADMIN"]},
+                        {"id": 2, "amount_total": 6000, "user_id": [2, "ADMIN"]},
+                        {"id": 3, "amount_total": 800, "user_id": [2, "ADMIN"]}]      # sin cotización
+            if modelo == "pos.order.line":
+                return [{"order_id": [1, "Caja - 1"], "sale_order_origin_id": [10, "S10"]},
+                        {"order_id": [1, "Caja - 1"], "sale_order_origin_id": [10, "S10"]},
+                        {"order_id": [2, "Caja - 2"], "sale_order_origin_id": [11, "S11"]}]
+            if modelo == "sale.order":
+                assert args[0] == [10, 11]
+                return [{"id": 10, "user_id": [8, "Ventas Ferreteria"]}, {"id": 11, "user_id": [7, "Venta Frenos"]}]
+            if modelo == "pos.payment":
+                return [{"pos_order_id": [1, "x"], "amount": 10000, "payment_method_id": [5, "Tarjeta"]},
+                        {"pos_order_id": [2, "x"], "amount": 6000, "payment_method_id": [5, "Tarjeta"]},
+                        {"pos_order_id": [3, "x"], "amount": 800, "payment_method_id": [4, "Efectivo"]}]
+            if modelo == "pos.payment.method":
+                return [{"id": 4, "type": "cash"}, {"id": 5, "type": "bank"}]
+            raise AssertionError(modelo)
+
+    monkeypatch.setattr(odoo, "models", Falso())
+    r = odoo.OdooService.get_caja_dia(date(2026, 12, 19))
+    assert r.desglose and (r.total, r.ventas) == (16800, 3)
+    assert r.ferreteria.total == 10000 and r.frenos.total == 6000
+    assert r.otros_usuarios["ADMIN"].total == 800
+    assert (r.tarjeta_ferreteria.total, r.tarjeta_frenos.total, r.efectivo.total) == (10000, 6000, 800)
+
+
+def test_caja_dia_sin_ventas_en_la_caja(monkeypatch):
+    """Antes del 18-12-2026 no se usaba la caja: total de las órdenes de venta, sin desglose."""
+    from modules.servidor import odoo
+
+    class Falso:
+        def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            return [] if modelo == "pos.order" else [{"amount_total": 1000}, {"amount_total": 2000}]
+
+    monkeypatch.setattr(odoo, "models", Falso())
+    r = odoo.OdooService.get_caja_dia(date(2026, 12, 16))
+    assert not r.desglose and (r.total, r.ventas) == (3000, 2)
+
+
+def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
+    from modules.caja import planilla
+    from modules.caja.odoo_caja import resumir
+    from modules.servidor.odoo import OdooService
+
+    res = planilla.resumir("19-12-26", [
+        _fila(["1", 10000, "", 10000, "", "B"], ["101", 6000, "", 6000, "", "B"]),
+        _fila(["2", 5000, "", "", 5000, "B"]),
+    ], [])
+    odoo = resumir([{"id": 1, "monto": 10000, "usuario": "Ventas Ferreteria"},
+                    {"id": 2, "monto": 4000, "usuario": "Ventas Ferreteria"},
+                    {"id": 3, "monto": 6000, "usuario": "Venta Frenos"},
+                    {"id": 4, "monto": 700, "usuario": "ADMIN"}],
+                   [{"orden": 1, "metodo": "Tarjeta", "tipo": "bank", "monto": 10000},
+                    {"orden": 2, "metodo": "Efectivo", "tipo": "cash", "monto": 4000},
+                    {"orden": 3, "metodo": "Tarjeta", "tipo": "bank", "monto": 6000},
+                    {"orden": 4, "metodo": "Efectivo", "tipo": "cash", "monto": 700}])
+    monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
+    monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: odoo))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/caja/cuadre")
+        pagina = app.page.controls[0].control_page.content
+        for _ in range(30):
+            await app.esperar(0.1)
+            if getattr(pagina, "detalle_odoo", None) is not None:
+                break
+        texto = " | ".join(_textos(pagina, []))
+        for esperado in ("$20.700", "4 ventas", "Tarjeta (total)", "Tarjeta Ferretería", "Tarjeta Frenos",
+                         "Usuario ADMIN", "no es de Ferretería ni de Frenos",
+                         "Klap / tarjeta (total)", "Klap Ferretería", "Klap Frenos", "Planilla", "Diferencia",
+                         "$300",              # efectivo: planilla $5.000 − Odoo $4.700
+                         "la empresa es la del usuario que creó la cotización"):
+            assert esperado in texto, (esperado, texto)
+        # los dos detalles se abren juntos
+        assert pagina.detalle.visible is False and pagina.detalle_odoo.visible is False
+        await app.sesion.dispatch_event(pagina.btn_detalle_odoo._i, "click", None)
+        await app.esperar(0.2)
+        assert pagina.detalle.visible is True and pagina.detalle_odoo.visible is True
+        assert pagina.btn_detalle.content == pagina.btn_detalle_odoo.content == "Ocultar detalle"
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+        assert problemas_en_controles(app.page) == []
 
     asyncio.run(prueba())

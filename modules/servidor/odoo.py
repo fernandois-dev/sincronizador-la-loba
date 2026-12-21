@@ -1749,6 +1749,62 @@ class OdooService:
         return {"total": sum(o["amount_total"] for o in ordenes), "ventas": len(ordenes)}
 
     @staticmethod
+    def get_caja_dia(fecha: date):
+        """
+        Lo cobrado en la caja de Odoo (Punto de Venta) en un día de Chile, por empresa y medio de
+        pago (modules/caja/odoo_caja.py). La empresa sale del usuario de la cotización que se
+        cobró. Si ese día no hubo ventas en la caja (antes del 18-12-2026), usa el total de las
+        órdenes de venta, sin desglose. Retorna odoo_caja.ResumenOdoo.
+        """
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+        from modules.caja import odoo_caja
+
+        tz = ZoneInfo("America/Santiago")
+        tz_utc = ZoneInfo("UTC")
+        inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=tz)
+        fin = inicio + timedelta(days=1)
+        formato = "%Y-%m-%d %H:%M:%S"
+        ordenes = models.execute_kw(
+            db, uid, password, "pos.order", "search_read",
+            [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+              ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
+              ["state", "in", ["paid", "done", "invoiced"]]]],
+            {"fields": ["amount_total", "user_id"]},
+        )
+        if not ordenes:
+            base = OdooService.get_ventas_dia(fecha)
+            return odoo_caja.ResumenOdoo(total=base["total"], ventas=base["ventas"], desglose=False)
+
+        ids = [o["id"] for o in ordenes]
+        lineas = models.execute_kw(db, uid, password, "pos.order.line", "search_read",
+                                   [[["order_id", "in", ids], ["sale_order_origin_id", "!=", False]]],
+                                   {"fields": ["order_id", "sale_order_origin_id"]})
+        cotizacion = {l["order_id"][0]: l["sale_order_origin_id"][0] for l in lineas}
+        usuario_cotizacion = {}
+        if cotizacion:
+            for s in models.execute_kw(db, uid, password, "sale.order", "read",
+                                       [sorted(set(cotizacion.values()))], {"fields": ["user_id"]}):
+                usuario_cotizacion[s["id"]] = s["user_id"][1] if s.get("user_id") else ""
+
+        pagos = models.execute_kw(db, uid, password, "pos.payment", "search_read",
+                                  [[["pos_order_id", "in", ids]]],
+                                  {"fields": ["pos_order_id", "amount", "payment_method_id"]})
+        id_metodos = sorted({p["payment_method_id"][0] for p in pagos if p.get("payment_method_id")})
+        tipos = {m["id"]: m.get("type") for m in models.execute_kw(
+            db, uid, password, "pos.payment.method", "read", [id_metodos], {"fields": ["type"]})} if id_metodos else {}
+
+        return odoo_caja.resumir(
+            [{"id": o["id"], "monto": o["amount_total"],
+              "usuario": usuario_cotizacion.get(cotizacion.get(o["id"]))
+              or (o["user_id"][1] if o.get("user_id") else "")} for o in ordenes],
+            [{"orden": p["pos_order_id"][0], "monto": p["amount"],
+              "metodo": p["payment_method_id"][1] if p.get("payment_method_id") else "",
+              "tipo": tipos.get(p["payment_method_id"][0]) if p.get("payment_method_id") else None}
+             for p in pagos],
+        )
+
+    @staticmethod
     def agrupar_ventas_por_dia(filas: list, desde: date, hasta: date) -> dict:
         """
         Agrupa ventas por día de Chile. Pura (sin Odoo), para poder probarla.
