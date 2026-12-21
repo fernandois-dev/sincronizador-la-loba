@@ -3,8 +3,10 @@ Pantalla "Caja · Cuadre de caja": compara la planilla de caja del día con Odoo
 
 Lo principal es la comparación: Planilla y Odoo muestran lo mismo (total y número de ventas)
 y abajo va la diferencia (planilla − Odoo). El detalle de la planilla (Ferretería, Frenos,
-efectivo, transferencia y Klap por empresa) queda plegado bajo "Ver detalle". Odoo todavía no separa
-Ferretería de Frenos; cuando lo haga, se compara también por empresa.
+efectivo, transferencia y Klap por empresa) queda plegado bajo "Ver detalle", y Odoo trae el mismo
+detalle desde la caja (Punto de Venta): la empresa es la del usuario que creó la cotización y la
+tarjeta de cada empresa es su máquina Klap (modules/caja/odoo_caja.py). Con ese desglose, la
+diferencia se muestra también por empresa y medio de pago.
 """
 import asyncio
 import datetime
@@ -13,7 +15,7 @@ import flet as ft
 
 from components.custom_buttons import boton_cargar_datos
 from logger_config import get_logger
-from modules.caja import cruce as cruce_caja, planilla
+from modules.caja import cruce as cruce_caja, odoo_caja, planilla
 from modules.servidor.odoo import OdooService
 from utilities.flet_compat import PaginaFija, abrir_dialogo, cerrar_dialogo, en_pagina, tarea_async
 
@@ -81,13 +83,61 @@ def total_y_ventas(total, n_ventas):
             ft.Text(ventas(n_ventas), size=12, color=GRIS)]
 
 
-def linea_detalle(etiqueta, monto, pie):
+def linea_detalle(etiqueta, monto, pie, color=None):
     """Una línea del detalle: etiqueta y monto, con el número de ventas en pequeño."""
     return ft.Column(spacing=0, controls=[
-        ft.Row([ft.Text(etiqueta, size=13), ft.Text(pesos(monto), size=13, weight=ft.FontWeight.W_600)],
+        ft.Row([ft.Text(etiqueta, size=13, color=color),
+                ft.Text(pesos(monto), size=13, weight=ft.FontWeight.W_600, color=color)],
                alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
         ft.Text(pie, size=11, color=GRIS),
     ])
+
+
+def detalle_odoo(odoo):
+    """El detalle de la caja de Odoo, en el mismo orden que el de la planilla."""
+    lineas = [
+        linea_detalle("Ferretería", odoo.ferreteria.total, ventas(odoo.ferreteria.ventas)),
+        linea_detalle("Frenos", odoo.frenos.total, ventas(odoo.frenos.ventas)),
+        linea_detalle("Efectivo", odoo.efectivo.total, ventas(odoo.efectivo.ventas)),
+        linea_detalle("Transferencia", odoo.transferencia.total, ventas(odoo.transferencia.ventas)),
+        linea_detalle("Tarjeta (total)", odoo.tarjeta.total, ventas(odoo.tarjeta.ventas)),
+        linea_detalle("Tarjeta Ferretería", odoo.tarjeta_ferreteria.total, ventas(odoo.tarjeta_ferreteria.ventas)),
+        linea_detalle("Tarjeta Frenos", odoo.tarjeta_frenos.total, ventas(odoo.tarjeta_frenos.ventas)),
+    ]
+    for nombre, m in odoo.otros_usuarios.items():
+        lineas.append(linea_detalle(f"Usuario {nombre}", m.total,
+                                    f"{ventas(m.ventas)} · no es de Ferretería ni de Frenos", ft.Colors.AMBER_800))
+    for nombre, m in odoo.otros_medios.items():
+        lineas.append(linea_detalle(f"Pago {nombre}", m.total, ventas(m.ventas), ft.Colors.AMBER_800))
+    return lineas
+
+
+def tabla_por_medio(res, odoo):
+    """Planilla, Odoo y diferencia por empresa y medio de pago."""
+    fer, fre = res.ferreteria, res.frenos
+    filas = [
+        ("Ferretería", fer.total, odoo.ferreteria.total),
+        ("Frenos", fre.total, odoo.frenos.total),
+        ("Efectivo", res.efectivo, odoo.efectivo.total),
+        ("Transferencia", res.transferencia, odoo.transferencia.total),
+        ("Klap / tarjeta (total)", fer.klap + fre.klap, odoo.tarjeta.total),
+        ("Klap Ferretería", fer.klap, odoo.tarjeta_ferreteria.total),
+        ("Klap Frenos", fre.klap, odoo.tarjeta_frenos.total),
+    ]
+
+    def celda(texto, ancho, negrita=False, color=None, alinear=ft.TextAlign.RIGHT):
+        return ft.Text(texto, width=ancho, size=12, text_align=alinear, color=color,
+                       weight=ft.FontWeight.W_600 if negrita else None)
+
+    controles = [ft.Row([celda("", 190, alinear=ft.TextAlign.LEFT), celda("Planilla", 120, color=GRIS),
+                         celda("Odoo", 120, color=GRIS), celda("Diferencia", 120, color=GRIS)], spacing=8)]
+    for etiqueta, de_planilla, de_odoo in filas:
+        dif = de_planilla - de_odoo
+        controles.append(ft.Row([
+            celda(etiqueta, 190, alinear=ft.TextAlign.LEFT), celda(pesos(de_planilla), 120),
+            celda(pesos(de_odoo), 120), celda(pesos(dif) if round(dif) else "✓", 120, True,
+                                              ROJO if round(dif) else VERDE)], spacing=8))
+    return ft.Column(controles, spacing=3)
 
 
 class CuadreCajaPage(PaginaFija, ft.Column):
@@ -171,7 +221,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
         self.page.update()
         resultado_planilla, resultado_odoo = await asyncio.gather(
             asyncio.to_thread(planilla.leer_dia, fecha),
-            asyncio.to_thread(OdooService.get_ventas_dia, fecha),
+            asyncio.to_thread(OdooService.get_caja_dia, fecha),
             return_exceptions=True,
         )
         if fecha != self.fecha:      # cambiaron el día mientras cargaba
@@ -189,11 +239,13 @@ class CuadreCajaPage(PaginaFija, ft.Column):
     # ── pantalla ──
     def construir(self, res, odoo):
         hay_planilla = isinstance(res, planilla.ResumenPlanilla)
-        hay_odoo = isinstance(odoo, dict)
+        hay_odoo = isinstance(odoo, odoo_caja.ResumenOdoo)
+        desglose = hay_odoo and odoo.desglose
         self.resumen = res if hay_planilla else None
 
         # Planilla de caja
         cuerpo = [titulo_recuadro("Planilla de caja", ft.Icons.TABLE_CHART, ACENTO_PLANILLA)]
+        self.detalle = self.btn_detalle = None
         if hay_planilla:
             fer, fre = res.ferreteria, res.frenos
             self.detalle = ft.Column(spacing=8, visible=False, controls=[
@@ -204,6 +256,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                                                                         "contado")),
                 linea_detalle("Transferencia", res.transferencia,
                               ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
+                linea_detalle("Klap (total)", fer.klap + fre.klap, ventas(fer.ventas_klap + fre.ventas_klap)),
                 linea_detalle("Klap Ferretería", fer.klap,
                               f"{ventas(fer.ventas_klap)} · "
                               + _contra_cierre(fer.klap, res.cierre_klap_ferreteria, "cierre")),
@@ -222,8 +275,17 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
         # Odoo
         cuerpo = [titulo_recuadro("Odoo", ft.Icons.STORE, ACENTO_ODOO)]
+        self.detalle_odoo = self.btn_detalle_odoo = None
         if hay_odoo:
-            cuerpo += total_y_ventas(odoo["total"], odoo["ventas"])
+            cuerpo += total_y_ventas(odoo.total, odoo.ventas)
+            if desglose:
+                self.detalle_odoo = ft.Column([ft.Divider(height=8)] + detalle_odoo(odoo), spacing=8, visible=False)
+                self.btn_detalle_odoo = ft.TextButton("Ver detalle", icon=ft.Icons.EXPAND_MORE,
+                                                      on_click=self.alternar_detalle)
+                cuerpo += [self.btn_detalle_odoo, self.detalle_odoo]
+            else:
+                cuerpo.append(ft.Text("Órdenes de venta: este día no hubo ventas en la caja de Odoo.",
+                                      size=11, color=GRIS))
         else:
             cuerpo.append(mensaje(f"No se pudo consultar Odoo: {odoo}", ROJO, ft.Icons.ERROR_OUTLINE))
         caja_odoo = recuadro(ft.Column(cuerpo, spacing=4))
@@ -233,8 +295,8 @@ class CuadreCajaPage(PaginaFija, ft.Column):
 
         # Diferencia
         if hay_planilla and hay_odoo:
-            dif_total = res.total - odoo["total"]
-            dif_ventas = res.ventas - odoo["ventas"]
+            dif_total = res.total - odoo.total
+            dif_ventas = res.ventas - odoo.ventas
             cuadra = round(dif_total) == 0 and dif_ventas == 0
             color = VERDE if cuadra else ROJO
             if cuadra:
@@ -258,10 +320,14 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                                                            color=VERDE if dif_ventas == 0 else ROJO)]),
                 ], spacing=48),
                 ft.Text(explicacion, size=12, color=color),
+                *([ft.Divider(height=12), tabla_por_medio(res, odoo)] if desglose else []),
                 ft.Row([self._boton_diferencias()], alignment=ft.MainAxisAlignment.END),
             ]), ancho=ANCHO_RECUADRO * 2 + ESPACIO, borde=color))
-            controles.append(ft.Text("Odoo todavía no separa Ferretería de Frenos: por ahora se compara el total "
-                                     "del día.", size=11, italic=True, color=GRIS))
+            controles.append(ft.Text(
+                "En Odoo, la empresa es la del usuario que creó la cotización y la tarjeta de cada empresa es "
+                "su máquina Klap." if desglose else
+                "Este día se vendió sin la caja de Odoo: solo se compara el total del día.",
+                size=11, italic=True, color=GRIS))
 
         # Avisos de la planilla
         if hay_planilla:
@@ -310,9 +376,14 @@ class CuadreCajaPage(PaginaFija, ft.Column):
         abrir_dialogo(self.page, self.dialogo)
 
     def alternar_detalle(self, e=None):
-        self.detalle.visible = not self.detalle.visible
-        self.btn_detalle.content = "Ocultar detalle" if self.detalle.visible else "Ver detalle"
-        self.btn_detalle.icon = ft.Icons.EXPAND_LESS if self.detalle.visible else ft.Icons.EXPAND_MORE
+        """Abre o cierra juntos el detalle de la planilla y el de Odoo, para compararlos lado a lado."""
+        abierto = not any(d.visible for d in (self.detalle, self.detalle_odoo) if d is not None)
+        for detalle, boton in ((self.detalle, self.btn_detalle), (self.detalle_odoo, self.btn_detalle_odoo)):
+            if detalle is None:
+                continue
+            detalle.visible = abierto
+            boton.content = "Ocultar detalle" if abierto else "Ver detalle"
+            boton.icon = ft.Icons.EXPAND_LESS if abierto else ft.Icons.EXPAND_MORE
         self.page.update()
 
 
