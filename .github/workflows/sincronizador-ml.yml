@@ -65,6 +65,7 @@ jobs:
         with:
           name: SincronizadorML-windows
           path: SincronizadorML-windows.zip
+          retention-days: 1
 
       - name: Publicar release (solo main)
         if: github.ref == 'refs/heads/main'
