@@ -64,6 +64,10 @@ class ResumenOdoo:
         return sum(c.contado for c in self.cierres) if self.cierres else None
 
     @property
+    def efectivo_apertura(self) -> float | None:
+        return sum(c.apertura for c in self.cierres) if self.cierres else None
+
+    @property
     def efectivo_esperado(self) -> float | None:
         return sum(c.esperado for c in self.cierres) if self.cierres else None
 
