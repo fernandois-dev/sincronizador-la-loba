@@ -31,7 +31,7 @@ def test_resumen_de_la_planilla():
         [],
         _fila(frenos=["S102", 2500, "", "", "dos mil", "B"]),     # texto que no es número
     ]
-    res = resumir("10-12-26", filas, [[50000], [], [13000], [], [6000]])
+    res = resumir("10-12-26", filas, [[20000], [50000], [], [13000], [], [6000]])   # P7:P12
 
     fer, fre = res.ferreteria, res.frenos
     assert (fer.total, fer.ventas, fer.klap, fer.ventas_klap) == (57200, 4, 13000, 2)
@@ -40,7 +40,8 @@ def test_resumen_de_la_planilla():
     assert fer.ventas_transferencia == 1 and fre.ventas_transferencia == 0
     assert (fre.total, fre.ventas, fre.klap, fre.ventas_klap, fre.efectivo) == (8500, 2, 6000, 1, 0)
     assert res.total == 65700 and res.ventas == 6 and res.efectivo == 13200 and res.transferencia == 30000
-    assert (res.efectivo_contado, res.cierre_klap_ferreteria, res.cierre_klap_frenos) == (50000, 13000, 6000)
+    assert (res.efectivo_inicial, res.efectivo_contado, res.cierre_klap_ferreteria, res.cierre_klap_frenos) == (
+        20000, 50000, 13000, 6000)
     assert res.avisos == ["L11"]
 
 
@@ -90,7 +91,7 @@ def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
     res = planilla.resumir("10-12-26", [
         _fila(["S001", 15000, 0, 10000, 5000, "B"], ["S101", 6000, "", 6000, "", "B"]),
         _fila(["S002", 30000, 30000, "", "", "F"]),
-    ], [[5000], [], [10000], [], []])
+    ], [[], [5000], [], [10000], [], []])
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
     monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(45000, 2)))
 
@@ -489,7 +490,7 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
     res = planilla.resumir("19-12-26", [
         _fila(["1", 10000, "", 10000, "", "B"], ["101", 6000, "", 6000, "", "B"]),
         _fila(["2", 5000, "", "", 5000, "B"]),
-    ], [[25000], [], [], [], []])                     # efectivo contado anotado: $25.000
+    ], [[3000], [25000], [], [], [], []])             # inicial $3.000, contado $25.000
     odoo = resumir([{"id": 1, "monto": 10000, "usuario": "Ventas Ferreteria"},
                     {"id": 2, "monto": 4000, "usuario": "Ventas Ferreteria"},
                     {"id": 3, "monto": 6000, "usuario": "Venta Frenos"},
@@ -521,7 +522,10 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
                          "Cierre de caja", "Efectivo contado", "$24.200",
                          "POS/00122 · abrió 19-12 09:00, cerró 18:30 · apertura $20.000 · esperado $24.700 · dif. -$500",
                          "2 ventas · contado al cierre: $24.200 (dif. -$500)",
-                         "Efectivo contado (cierre)", "$25.000", "$800"):     # planilla $25.000 − Odoo $24.200
+                         "Efectivo contado (cierre)", "$25.000", "$800",      # planilla $25.000 − Odoo $24.200
+                         "Efectivo inicial (apertura)", "$3.000", "$20.000", "-$17.000",
+                         # planilla: contado $25.000 − (inicial $3.000 + efectivo $5.000) = $17.000
+                         "inicial: $3.000 · contado: $25.000 (dif. $17.000)"):
             assert esperado in texto, (esperado, texto)
         # los dos detalles se abren juntos
         assert pagina.detalle.visible is False and pagina.detalle_odoo.visible is False

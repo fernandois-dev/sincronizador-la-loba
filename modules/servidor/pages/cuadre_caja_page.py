@@ -140,8 +140,8 @@ def tabla_por_medio(res, odoo):
         ("Klap Frenos", fre.klap, odoo.tarjeta_frenos.total),
     ]
 
-    contado_planilla, contado_odoo = res.efectivo_contado, odoo.efectivo_contado
-    filas.append(("Efectivo contado (cierre)", contado_planilla, contado_odoo))
+    filas.append(("Efectivo inicial (apertura)", res.efectivo_inicial, odoo.efectivo_apertura))
+    filas.append(("Efectivo contado (cierre)", res.efectivo_contado, odoo.efectivo_contado))
 
     def celda(texto, ancho, negrita=False, color=None, alinear=ft.TextAlign.RIGHT):
         return ft.Text(texto, width=ancho, size=12, text_align=alinear, color=color,
@@ -279,8 +279,10 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                 ft.Divider(height=8),
                 linea_detalle("Ferretería", fer.total, ventas(fer.ventas)),
                 linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
-                linea_detalle("Efectivo", res.efectivo, _contra_cierre(res.efectivo, res.efectivo_contado,
-                                                                        "contado")),
+                linea_detalle("Efectivo", res.efectivo,
+                              ("" if res.efectivo_inicial is None else f"inicial: {pesos(res.efectivo_inicial)} · ")
+                              + _contra_cierre(res.efectivo + (res.efectivo_inicial or 0), res.efectivo_contado,
+                                               "contado")),
                 linea_detalle("Transferencia", res.transferencia,
                               ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
                 linea_detalle("Klap (total)", fer.klap + fre.klap, ventas(fer.ventas_klap + fre.ventas_klap)),
