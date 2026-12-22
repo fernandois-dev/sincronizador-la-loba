@@ -5,7 +5,8 @@ los redondeos de productos a granel):
 
 - T, planilla vs Odoo: el total del día y, si Odoo trae el desglose de la caja, también
   Ferretería, Frenos, Efectivo, Transferencia, Klap Ferretería y Klap Frenos.
-- E, el efectivo existe: contado = efectivo inicial + efectivo del día (lo más importante).
+- E, el efectivo existe: contado = efectivo inicial + efectivo del día − gastos menores (lo más
+  importante).
 
 Estado del día: "diferencia" si algún control pasa la tolerancia; si no, "incompleto" si falta un
 dato (sin efectivo contado, Odoo sin responder); si no, "cuadrado". Sin pestaña
@@ -90,7 +91,7 @@ def evaluar(res, odoo, tol: float = TOLERANCIA_DEFECTO) -> EstadoDia:
     if res.efectivo_contado is None:
         controles.append(Control("E", "Efectivo contado", None, "sin efectivo contado"))
     else:
-        dif = res.efectivo_contado - ((res.efectivo_inicial or 0) + res.efectivo)
+        dif = res.efectivo_contado - res.efectivo_esperado
         controles.append(Control("E", "Efectivo contado", dif,
                                  "" if res.efectivo_inicial is not None else "sin efectivo inicial"))
 

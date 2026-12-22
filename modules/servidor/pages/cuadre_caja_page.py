@@ -297,8 +297,11 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                 linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
                 linea_detalle("Efectivo", res.efectivo,
                               ("" if res.efectivo_inicial is None else f"inicial: {pesos(res.efectivo_inicial)} · ")
-                              + _contra_cierre(res.efectivo + (res.efectivo_inicial or 0), res.efectivo_contado,
-                                               "contado")),
+                              + ("" if not res.gastos else f"gastos: -{pesos(res.total_gastos)} · ")
+                              + _contra_cierre(res.efectivo_esperado, res.efectivo_contado, "contado")),
+                *([linea_detalle("Gastos menores (caja chica)", res.total_gastos,
+                                 " · ".join(f"{g.detalle or 'sin detalle'} {pesos(g.monto)}" for g in res.gastos))]
+                  if res.gastos else []),
                 linea_detalle("Transferencia", res.transferencia,
                               ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
                 linea_detalle("Klap (total)", fer.klap + fre.klap, ventas(fer.ventas_klap + fre.ventas_klap)),

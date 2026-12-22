@@ -787,3 +787,32 @@ def test_pantalla_resumen_mensual(errores_log, monkeypatch):
         assert problemas_en_controles(app.page) == []
 
     asyncio.run(prueba())
+
+
+def test_gastos_menores():
+    """La caja chica se paga con efectivo de la caja: baja lo que debe haber al cerrar."""
+    from modules.caja import estado_dia as ed
+    from modules.caja.planilla import resumir
+
+    filas = [_fila(["1", 4000, "", "", 4000, "B"])]
+    cierre = [[20000], [21500], [], [], [], []]
+    res = resumir("22-12-26", filas, cierre, [["Bolsas", 1500], [], ["", "$1.000"], ["Pan", "mil"], ["Sin monto"]])
+    assert [(g.fila, g.detalle, g.monto) for g in res.gastos] == [(5, "Bolsas", 1500), (7, "", 1000)]
+    assert res.avisos == ["S8"]
+    assert (res.total_gastos, res.efectivo_esperado) == (2500, 21500)
+    assert res.efectivo == 4000 and res.total == 4000                 # los gastos no tocan las ventas
+    assert ed.evaluar(res, None, 0).controles[1].diferencia == 0
+    # sin gastos, como antes
+    assert ed.evaluar(resumir("x", filas, cierre), None, 0).controles[1].diferencia == -2500
+
+
+def test_detalle_muestra_los_gastos_menores():
+    from modules.caja.planilla import resumir
+    from modules.servidor.pages.cuadre_caja_page import CuadreCajaPage
+
+    res = resumir("22-12-26", [_fila(["1", 4000, "", "", 4000, "B"])], [[20000], [22500]], [["Bolsas", 1500]])
+    pagina = CuadreCajaPage.__new__(CuadreCajaPage)
+    pagina.alternar_detalle = None
+    vistos = " | ".join(t for c in pagina.construir(res, Exception("sin red")) for t in _textos(c, []))
+    assert "gastos: -$1.500" in vistos and "Gastos menores (caja chica)" in vistos and "Bolsas $1.500" in vistos
+    assert "contado: $22.500" in vistos and "dif." not in vistos
