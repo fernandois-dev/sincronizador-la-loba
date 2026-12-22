@@ -528,7 +528,11 @@ def _venta(v):
 
 
 def _orden(o):
-    return " · ".join(x for x in (o.get("hora"), o.get("vendedor")) if x)
+    return " · ".join(x for x in (o.get("hora"), o.get("vendedor"), _medios(o)) if x)
+
+
+def _medios(o):
+    return " + ".join(m.capitalize() for m in o.get("medios") or ())
 
 
 def _sospechosos(o):
@@ -553,8 +557,16 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         return _fila_diferencia(
             f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
             f"{_venta(p.venta)}  ·  planilla {pesos(p.venta.monto)} / Odoo {pesos(p.orden['monto'])}"
-            + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else ""),
+            + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else "")
+            + (f"  ·  pagada con {_medios(p.orden)} en Odoo" if p.medio_distinto else ""),
             f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden), productos=p.orden.get("productos"),
+            creada=_creada(p.orden))
+
+    def par_medio(p):
+        return _fila_diferencia(
+            f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
+            f"Planilla: {_venta(p.venta)}  ·  Odoo: {_orden(p.orden)}",
+            pesos(p.venta.monto), _sospechosos(p.orden), productos=p.orden.get("productos"),
             creada=_creada(p.orden))
 
     controles = [ft.Text(f"{ventas(c.exactos)} con su par exacto en Odoo.", size=13)]
@@ -567,6 +579,11 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         "Solo en la planilla", "Ventas sin una orden de Odoo con un monto parecido: ¿cobradas sin pasar por Odoo?",
         ft.Icons.TABLE_CHART, ROJO, solo_planilla, suma(v.monto for v in c.solo_planilla))
     controles += _seccion_diferencias(
+        "Medio de pago distinto", "Mismo monto, pero la planilla y Odoo tienen otro medio de pago. No cambia el "
+                                  "total del día, pero descuadra el efectivo o la máquina.",
+        ft.Icons.PAYMENTS, ft.Colors.AMBER_800, [par_medio(p) for p in c.medios_distintos],
+        suma(p.venta.monto for p in c.medios_distintos))
+    controles += _seccion_diferencias(
         "Montos distintos", "Probablemente la misma venta, con otro precio en la caja que en Odoo "
                             "(diferencia = planilla − Odoo).",
         ft.Icons.COMPARE_ARROWS, ft.Colors.AMBER_800, [par(p) for p in c.distintos],
@@ -578,7 +595,7 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         ft.Divider(height=8),
         ft.Text(f"Diferencia explicada: {pesos(c.diferencia_total)} (planilla − Odoo).", size=13,
                 weight=ft.FontWeight.BOLD),
-        ft.Text("Se empareja por monto, porque Odoo no guarda el folio de la boleta.", size=11, italic=True,
+        ft.Text("Se empareja por monto, medio de pago y empresa, porque Odoo no guarda el folio de la boleta.", size=11, italic=True,
                 color=GRIS),
     ]
     return ft.AlertDialog(

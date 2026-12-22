@@ -246,6 +246,8 @@ def test_ordenes_dia_en_odoo(monkeypatch):
 
     class Falso:
         def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            if modelo == "pos.order":          # día sin caja: se usan las órdenes de venta
+                return []
             llamadas.append((modelo, args))
             if modelo == "sale.order":
                 return [{"id": 7, "name": "S7", "amount_total": 1.0, "date_order": "2026-12-14 17:33:00",
@@ -273,6 +275,90 @@ def test_ordenes_dia_en_odoo(monkeypatch):
          "sospechosos": [], "creada": None},
     ]
     assert llamadas[1][1][0] == [["order_id", "in", [7, 8]]]          # una sola consulta de líneas
+
+
+def _orden_caja(nombre, monto, medio, empresa=None, hora="12:00"):
+    return {**_orden(nombre, monto, hora), "medios": [medio], "empresa": empresa}
+
+
+def test_cruce_prefiere_el_mismo_medio_de_pago():
+    """El caso real del 19-12-2026: dos ventas de $30.000 en Frenos en la planilla (efectivo y Klap)
+    y una sola en Odoo, con tarjeta. La que sobra es la de efectivo."""
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+
+    res = planilla.resumir("19-12-26", [
+        _fila([], ["197248", 30000, "", "", 30000, "B"]),
+        _fila([], ["197271", 30000, "", 30000, "", "B"]),
+    ], [])
+    c = cruzar(res.detalle_ventas, [_orden_caja("Caja - 000181", 30000, "tarjeta", "frenos")])
+    assert c.exactos == 1 and not c.medios_distintos
+    assert [v.folio for v in c.solo_planilla] == ["197248"]
+
+
+def test_cruce_empresa_y_medio_distinto():
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+
+    res = planilla.resumir("x", [
+        _fila(["1", 800, "", "", 800, "B"], ["2", 800, "", "", 800, "B"]),
+        _fila(["3", 5000, "", "", 5000, "B"], ["4", 7000, 2000, 5000, "", "B"]),
+    ], [])
+    # a igual medio de pago, manda la empresa: sobra la de la Ferretería
+    c = cruzar(res.detalle_ventas, [_orden_caja("F", 800, "efectivo", "frenos"),
+                                    _orden_caja("T", 5000, "tarjeta", "ferreteria"),
+                                    {**_orden("M", 7000), "medios": ["tarjeta", "transferencia"]}])
+    assert [v.folio for v in c.solo_planilla] == ["1"]
+    assert [(p.venta.folio, p.orden["nombre"], p.diferencia) for p in c.medios_distintos] == [("3", "T", 0)]
+    assert c.exactos == 2 and not c.cuadra and c.diferencia_total == 800
+
+
+def test_ordenes_dia_de_la_caja(monkeypatch):
+    from modules.servidor import odoo
+
+    class Falso:
+        def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            if modelo == "pos.order":
+                return [{"id": 1, "name": "Caja - 000181", "amount_total": 30000, "user_id": [2, "ADMIN"],
+                         "partner_id": [1, "Consumidor Final"], "date_order": "2026-12-19 16:10:00"},
+                        {"id": 2, "name": "Caja - 000182", "amount_total": 800, "user_id": [2, "ADMIN"],
+                         "partner_id": False, "date_order": "2026-12-19 16:20:00"},
+                        {"id": 3, "name": "Caja - 000183", "amount_total": 0, "user_id": False,
+                         "partner_id": False, "date_order": "2026-12-19 16:21:00"}]
+            if modelo == "pos.order.line":
+                return [{"order_id": [1, "x"], "full_product_name": "PASTILLAS", "qty": 1, "price_unit": 30000,
+                         "price_subtotal_incl": 30000, "sale_order_origin_id": [11, "S11"]},
+                        {"order_id": [2, "x"], "full_product_name": "PERNO", "qty": 1, "price_unit": 800,
+                         "price_subtotal_incl": 800, "sale_order_origin_id": False}]
+            if modelo == "sale.order":
+                assert metodo == "read" and args[0] == [11]
+                return [{"id": 11, "user_id": [7, "Venta Frenos"]}]
+            if modelo == "pos.payment":
+                return [{"pos_order_id": [1, "x"], "amount": 30000, "payment_method_id": [5, "Tarjeta"]},
+                        {"pos_order_id": [2, "x"], "amount": 1000, "payment_method_id": [4, "Efectivo"]},
+                        {"pos_order_id": [2, "x"], "amount": -200, "payment_method_id": [4, "Efectivo"]}]
+            if modelo == "pos.payment.method":
+                return [{"id": 4, "type": "cash"}, {"id": 5, "type": "bank"}]
+            raise AssertionError(modelo)
+
+    monkeypatch.setattr(odoo, "models", Falso())
+    ordenes = odoo.OdooService.get_ordenes_dia(date(2026, 12, 19))
+    assert [(o["nombre"], o["monto"], o["hora"], o["vendedor"], o["medios"], o["empresa"]) for o in ordenes] == [
+        ("Caja - 000181", 30000, "13:10", "Venta Frenos", ["tarjeta"], "frenos"),
+        ("Caja - 000182", 800, "13:20", "ADMIN", ["efectivo"], None)]
+    assert ordenes[0]["productos"] == [{"nombre": "PASTILLAS", "cantidad": 1, "precio": 30000, "total": 30000}]
+
+
+def test_dialogo_medio_de_pago_distinto():
+    from modules.caja import planilla
+    from modules.caja.cruce import cruzar
+    from modules.servidor.pages.cuadre_caja_page import dialogo_diferencias
+
+    res = planilla.resumir("x", [_fila(["3", 5000, "", "", 5000, "B"])], [])
+    c = cruzar(res.detalle_ventas, [_orden_caja("Caja - 000200", 5000, "tarjeta", "ferreteria")])
+    vistos = " | ".join(_textos(dialogo_diferencias(date(2026, 12, 19), c, lambda e: None), []))
+    assert "Medio de pago distinto (1)" in vistos and "Folio 3  ·  Odoo Caja - 000200" in vistos
+    assert "Efectivo · boleta" in vistos and "Tarjeta" in vistos and "cuadran una a una" not in vistos
 
 
 def test_pantalla_ver_diferencias(errores_log, monkeypatch):
