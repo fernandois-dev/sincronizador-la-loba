@@ -1772,9 +1772,11 @@ class OdooService:
               ["state", "in", ["paid", "done", "invoiced"]]]],
             {"fields": ["amount_total", "user_id"]},
         )
+        cierres, caja_abierta = OdooService._cierres_caja(inicio, fin)
         if not ordenes:
             base = OdooService.get_ventas_dia(fecha)
-            return odoo_caja.ResumenOdoo(total=base["total"], ventas=base["ventas"], desglose=False)
+            return odoo_caja.ResumenOdoo(total=base["total"], ventas=base["ventas"], desglose=False,
+                                         cierres=cierres, caja_abierta=caja_abierta)
 
         ids = [o["id"] for o in ordenes]
         lineas = models.execute_kw(db, uid, password, "pos.order.line", "search_read",
@@ -1794,7 +1796,7 @@ class OdooService:
         tipos = {m["id"]: m.get("type") for m in models.execute_kw(
             db, uid, password, "pos.payment.method", "read", [id_metodos], {"fields": ["type"]})} if id_metodos else {}
 
-        return odoo_caja.resumir(
+        resumen = odoo_caja.resumir(
             [{"id": o["id"], "monto": o["amount_total"],
               "usuario": usuario_cotizacion.get(cotizacion.get(o["id"]))
               or (o["user_id"][1] if o.get("user_id") else "")} for o in ordenes],
@@ -1803,6 +1805,51 @@ class OdooService:
               "tipo": tipos.get(p["payment_method_id"][0]) if p.get("payment_method_id") else None}
              for p in pagos],
         )
+        resumen.cierres, resumen.caja_abierta = cierres, caja_abierta
+        return resumen
+
+    @staticmethod
+    def _cierres_caja(inicio, fin):
+        """
+        Sesiones de la caja (Punto de Venta) cerradas entre `inicio` y `fin` (datetimes de Chile)
+        como [odoo_caja.CierreCaja], y la sesión que sigue abierta, si hay
+        ("POS/00121, abierta desde el 16-05"), o None.
+        """
+        from zoneinfo import ZoneInfo
+        from modules.caja import odoo_caja
+
+        tz, tz_utc = inicio.tzinfo, ZoneInfo("UTC")
+        formato = "%Y-%m-%d %H:%M:%S"
+        campos = ["name", "state", "start_at", "stop_at", "cash_register_balance_start",
+                  "cash_register_balance_end", "cash_register_balance_end_real"]
+
+        def chile(texto):
+            return datetime.strptime(texto, formato).replace(tzinfo=tz_utc).astimezone(tz)
+
+        cerradas = models.execute_kw(
+            db, uid, password, "pos.session", "search_read",
+            [[["stop_at", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+              ["stop_at", "<", fin.astimezone(tz_utc).strftime(formato)],
+              ["state", "in", ["closing_control", "closed"]]]],
+            {"fields": campos, "order": "stop_at"},
+        )
+        cierres = [odoo_caja.CierreCaja(
+            sesion=s["name"],
+            apertura_hora=chile(s["start_at"]).strftime("%d-%m %H:%M") if s.get("start_at") else "",
+            cierre_hora=chile(s["stop_at"]).strftime("%H:%M"),
+            apertura=s.get("cash_register_balance_start") or 0,
+            esperado=s.get("cash_register_balance_end") or 0,
+            contado=s.get("cash_register_balance_end_real") or 0,
+        ) for s in cerradas]
+        abiertas = models.execute_kw(
+            db, uid, password, "pos.session", "search_read",
+            [[["state", "=", "opened"], ["start_at", "<", fin.astimezone(tz_utc).strftime(formato)]]],
+            {"fields": ["name", "start_at"], "order": "start_at", "limit": 1},
+        )
+        caja_abierta = None
+        if abiertas and abiertas[0].get("start_at"):
+            caja_abierta = f"{abiertas[0]['name']}, abierta desde el {chile(abiertas[0]['start_at']).strftime('%d-%m')}"
+        return cierres, caja_abierta
 
     @staticmethod
     def agrupar_ventas_por_dia(filas: list, desde: date, hasta: date) -> dict:

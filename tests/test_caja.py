@@ -441,6 +441,15 @@ def test_caja_dia_en_odoo(monkeypatch):
                         {"pos_order_id": [3, "x"], "amount": 800, "payment_method_id": [4, "Efectivo"]}]
             if modelo == "pos.payment.method":
                 return [{"id": 4, "type": "cash"}, {"id": 5, "type": "bank"}]
+            if modelo == "pos.session":
+                if ["state", "=", "opened"] in args[0]:
+                    return []
+                # 19-12 en Chile = 03:00 UTC del 19 a 03:00 UTC del 20
+                assert ["stop_at", ">=", "2026-12-19 03:00:00"] in args[0]
+                assert ["stop_at", "<", "2026-12-20 03:00:00"] in args[0]
+                return [{"name": "POS/00122", "state": "closed", "start_at": "2026-12-19 12:00:00",
+                         "stop_at": "2026-12-19 21:30:00", "cash_register_balance_start": 50000,
+                         "cash_register_balance_end": 50800, "cash_register_balance_end_real": 50300}]
             raise AssertionError(modelo)
 
     monkeypatch.setattr(odoo, "models", Falso())
@@ -449,6 +458,10 @@ def test_caja_dia_en_odoo(monkeypatch):
     assert r.ferreteria.total == 10000 and r.frenos.total == 6000
     assert r.otros_usuarios["ADMIN"].total == 800
     assert (r.tarjeta_ferreteria.total, r.tarjeta_frenos.total, r.efectivo.total) == (10000, 6000, 800)
+    [cierre] = r.cierres
+    assert (cierre.sesion, cierre.apertura_hora, cierre.cierre_hora) == ("POS/00122", "19-12 09:00", "18:30")
+    assert (cierre.apertura, cierre.esperado, cierre.contado, cierre.diferencia) == (50000, 50800, 50300, -500)
+    assert (r.efectivo_contado, r.efectivo_esperado, r.caja_abierta) == (50300, 50800, None)
 
 
 def test_caja_dia_sin_ventas_en_la_caja(monkeypatch):
@@ -457,11 +470,15 @@ def test_caja_dia_sin_ventas_en_la_caja(monkeypatch):
 
     class Falso:
         def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            if modelo == "pos.session":
+                return [{"name": "POS/00121", "start_at": "2026-05-16 14:48:49"}] if ["state", "=", "opened"] in args[0] else []
             return [] if modelo == "pos.order" else [{"amount_total": 1000}, {"amount_total": 2000}]
 
     monkeypatch.setattr(odoo, "models", Falso())
     r = odoo.OdooService.get_caja_dia(date(2026, 12, 16))
     assert not r.desglose and (r.total, r.ventas) == (3000, 2)
+    assert r.cierres == [] and r.efectivo_contado is None
+    assert r.caja_abierta == "POS/00121, abierta desde el 16-05"
 
 
 def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
@@ -472,7 +489,7 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
     res = planilla.resumir("19-12-26", [
         _fila(["1", 10000, "", 10000, "", "B"], ["101", 6000, "", 6000, "", "B"]),
         _fila(["2", 5000, "", "", 5000, "B"]),
-    ], [])
+    ], [[25000], [], [], [], []])                     # efectivo contado anotado: $25.000
     odoo = resumir([{"id": 1, "monto": 10000, "usuario": "Ventas Ferreteria"},
                     {"id": 2, "monto": 4000, "usuario": "Ventas Ferreteria"},
                     {"id": 3, "monto": 6000, "usuario": "Venta Frenos"},
@@ -482,6 +499,8 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
                     {"orden": 3, "metodo": "Tarjeta", "tipo": "bank", "monto": 6000},
                     {"orden": 4, "metodo": "Efectivo", "tipo": "cash", "monto": 700}])
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
+    from modules.caja.odoo_caja import CierreCaja
+    odoo.cierres = [CierreCaja("POS/00122", "19-12 09:00", "18:30", apertura=20000, esperado=24700, contado=24200)]
     monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: odoo))
 
     async def prueba():
@@ -497,7 +516,12 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
                          "Usuario ADMIN", "no es de Ferretería ni de Frenos",
                          "Klap / tarjeta (total)", "Klap Ferretería", "Klap Frenos", "Planilla", "Diferencia",
                          "$300",              # efectivo: planilla $5.000 − Odoo $4.700
-                         "la empresa es la del usuario que creó la cotización"):
+                         "la empresa es la del usuario que creó la cotización",
+                         # cierre de caja de Odoo
+                         "Cierre de caja", "Efectivo contado", "$24.200",
+                         "POS/00122 · abrió 19-12 09:00, cerró 18:30 · apertura $20.000 · esperado $24.700 · dif. -$500",
+                         "2 ventas · contado al cierre: $24.200 (dif. -$500)",
+                         "Efectivo contado (cierre)", "$25.000", "$800"):     # planilla $25.000 − Odoo $24.200
             assert esperado in texto, (esperado, texto)
         # los dos detalles se abren juntos
         assert pagina.detalle.visible is False and pagina.detalle_odoo.visible is False
@@ -510,3 +534,19 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
         assert problemas_en_controles(app.page) == []
 
     asyncio.run(prueba())
+
+
+def test_tabla_con_caja_sin_cerrar(errores_log):
+    """Sin cierre en Odoo ni contado en la planilla, la fila del contado no inventa una diferencia."""
+    from modules.caja import planilla
+    from modules.caja.odoo_caja import ResumenOdoo
+    from modules.servidor.pages.cuadre_caja_page import detalle_odoo, tabla_por_medio
+
+    res = planilla.resumir("21-12-26", [_fila(["1", 1000, "", "", 1000, "B"])], [])
+    odoo = ResumenOdoo(total=1000, ventas=1, caja_abierta="POS/00121, abierta desde el 16-05")
+    textos = _textos(tabla_por_medio(res, odoo), [])
+    fila = textos[textos.index("Efectivo contado (cierre)"):][:4]
+    assert fila == ["Efectivo contado (cierre)", "sin anotar", "sin cierre", "—"]
+    textos = _textos(ft.Column(detalle_odoo(odoo)), [])
+    assert "La caja no se cerró este día (POS/00121, abierta desde el 16-05)." in textos
+    assert any("caja sin cerrar" in t for t in textos)
