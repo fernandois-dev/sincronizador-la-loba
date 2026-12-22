@@ -604,12 +604,12 @@ def test_caja_por_rango_en_odoo(monkeypatch):
 
 
 # ───────────────────────────── regla de día cuadrado
-def _res_dia(total=10000, efectivo=4000, klap_fer=6000, inicial=20000, contado=24000, portal_fer=6000):
+def _res_dia(total=10000, efectivo=4000, klap_fer=6000, inicial=20000, contado=24000):
     from modules.caja import planilla
     return planilla.resumir("19-12-26", [
         _fila(["1", efectivo, "", "", efectivo, "B"]),
         _fila(["2", klap_fer, "", klap_fer, "", "B"]),
-    ], [[inicial], [contado], [], [], [], [], [], [], [], [portal_fer], [], []])
+    ], [[inicial], [contado], [], [], [], []])
 
 
 def _odoo_dia(efectivo=4000, tarjeta_fer=6000):
@@ -626,7 +626,7 @@ def test_regla_dia_cuadrado():
     assert ed.evaluar(None, None).estado == ed.SIN_DATOS
     e = ed.evaluar(_res_dia(), _odoo_dia(), 1000)
     assert e.estado == ed.CUADRADO and e.vendido == 10000
-    assert [(c.clave, c.diferencia) for c in e.controles] == [("T", 0), ("E", 0), ("K", 0)]
+    assert [(c.clave, c.diferencia) for c in e.controles] == [("T", 0), ("E", 0)]
     # redondeo de $600 en Odoo: dentro de la tolerancia
     assert ed.evaluar(_res_dia(), _odoo_dia(efectivo=3400), 1000).estado == ed.CUADRADO
     # con tolerancia 0 ya no
@@ -635,17 +635,12 @@ def test_regla_dia_cuadrado():
     # falta plata: contado $20.000 con inicial $20.000 + efectivo $4.000 → −$4.000
     e = ed.evaluar(_res_dia(contado=20000), _odoo_dia(), 1000)
     assert e.estado == ed.DIFERENCIA and e.controles[1].diferencia == -4000 and e.diferencia_mayor == -4000
-    # sin contado ni portal: incompleto
+    # sin contado: incompleto
     e = ed.evaluar(_res_dia(contado=""), _odoo_dia(), 1000)
     assert e.estado == ed.INCOMPLETO and e.controles[1].diferencia is None
-    e = ed.evaluar(_res_dia(portal_fer=""), _odoo_dia(), 1000)
-    assert e.estado == ed.INCOMPLETO and "Ferretería" in e.controles[2].detalle
     # Odoo sin responder: incompleto; con una diferencia de efectivo manda la diferencia
     assert ed.evaluar(_res_dia(), None, 1000).estado == ed.INCOMPLETO
     assert ed.evaluar(_res_dia(contado=10000), None, 1000).estado == ed.DIFERENCIA
-    # portal Klap distinto de la planilla
-    e = ed.evaluar(_res_dia(portal_fer=8000), _odoo_dia(), 1000)
-    assert e.estado == ed.DIFERENCIA and e.controles[2].diferencia == 2000
 
 
 def test_montos_cortos():
@@ -680,7 +675,7 @@ def test_pantalla_resumen_mensual(errores_log, monkeypatch):
                 break
         texto = " | ".join(_textos(pagina, []))
         for esperado in ("Lun", "Dom", "10 K", "Vendido (planilla)", "Días cuadrados", "Cuadrado",
-                         "T: planilla vs Odoo · E: efectivo contado · K: Klap del portal"):
+                         "T: planilla vs Odoo · E: efectivo contado"):
             assert esperado in texto, (esperado, texto)
         if hoy.day >= 2:
             assert "−4 K" in texto and "1 de 2" in texto
@@ -689,7 +684,7 @@ def test_pantalla_resumen_mensual(errores_log, monkeypatch):
         pagina.cambiar_vista()
         await app.esperar(0.2)
         texto = " | ".join(_textos(pagina, []))
-        for esperado in ("Planilla", "Dif. efectivo", "Portal Ferr.", "Total", "$10.000"):
+        for esperado in ("Planilla", "Dif. efectivo", "Klap Fren.", "Total", "$10.000"):
             assert esperado in texto, (esperado, texto)
         # clic en el día 1 → cuadre de ese día, con "Volver al mes"
         monkeypatch.setattr(planilla, "leer_dia", lambda fecha: _res_dia())

@@ -6,10 +6,9 @@ los redondeos de productos a granel):
 - T, planilla vs Odoo: el total del día y, si Odoo trae el desglose de la caja, también
   Ferretería, Frenos, Efectivo, Transferencia, Klap Ferretería y Klap Frenos.
 - E, el efectivo existe: contado = efectivo inicial + efectivo del día (lo más importante).
-- K, Klap: lo que Janina anota del portal de Klap = lo anotado en la planilla, por máquina.
 
 Estado del día: "diferencia" si algún control pasa la tolerancia; si no, "incompleto" si falta un
-dato (sin efectivo contado, sin Klap del portal, Odoo sin responder); si no, "cuadrado". Sin pestaña
+dato (sin efectivo contado, Odoo sin responder); si no, "cuadrado". Sin pestaña
 en la planilla: "sin_datos".
 
 Puro (sin red ni pantalla).
@@ -26,7 +25,7 @@ TOLERANCIA_DEFECTO = 1000
 
 @dataclass
 class Control:
-    clave: str                      # "T", "E" o "K"
+    clave: str                      # "T" o "E"
     nombre: str
     diferencia: float | None        # None: falta un dato para calcularla
     detalle: str = ""               # qué parte no cuadra o qué falta
@@ -94,20 +93,6 @@ def evaluar(res, odoo, tol: float = TOLERANCIA_DEFECTO) -> EstadoDia:
         dif = res.efectivo_contado - ((res.efectivo_inicial or 0) + res.efectivo)
         controles.append(Control("E", "Efectivo contado", dif,
                                  "" if res.efectivo_inicial is not None else "sin efectivo inicial"))
-
-    faltan, pares = [], []
-    for nombre, portal, planilla in (("Ferretería", res.klap_portal_ferreteria, fer.klap),
-                                     ("Frenos", res.klap_portal_frenos, fre.klap)):
-        if portal is None:
-            if round(planilla):                    # una máquina sin ventas no necesita el portal
-                faltan.append(nombre)
-        else:
-            pares.append((nombre, portal - planilla))
-    nombre, dif = _mayor(pares) if pares else ("", 0)
-    if faltan and abs(dif) <= tol:                 # una diferencia ya vista manda sobre lo que falta
-        controles.append(Control("K", "Klap portal", None, "falta el portal de " + " y ".join(faltan)))
-    else:
-        controles.append(Control("K", "Klap portal", dif, "" if abs(dif) <= tol else nombre))
 
     estados = [c.estado(tol) for c in controles]
     estado = DIFERENCIA if DIFERENCIA in estados else INCOMPLETO if INCOMPLETO in estados else CUADRADO

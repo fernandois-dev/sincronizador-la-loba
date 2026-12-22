@@ -4,8 +4,8 @@ Pantalla "Caja · Resumen mensual": cómo cuadró la caja cada día del mes.
 Dos vistas de lo mismo:
 - Calendario: un cuadro por día, con color según la regla de modules/caja/estado_dia.py (azul
   cuadrado, rojo con diferencia, ámbar si falta un dato, gris sin pestaña), lo vendido en corto
-  (1,3 M), la diferencia más grande (−30 K) y las letras de los controles: T planilla vs Odoo,
-  E efectivo contado, K Klap del portal.
+  (1,3 M), la diferencia más grande (−30 K) y las letras de los controles: T planilla vs Odoo y
+  E efectivo contado.
 - Tabla: una fila por día con los montos y una fila de totales.
 
 Arriba, los totales del mes. Al hacer clic en un día se abre su cuadre (Caja → Cuadre de caja),
@@ -237,7 +237,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
             fondo, borde, texto = COLORES[est]
             items.append(ft.Row([ft.Container(width=14, height=14, bgcolor=fondo, border=ft.Border.all(2, borde),
                                               border_radius=3), ft.Text(texto, size=11, color=GRIS)], spacing=4))
-        items.append(ft.Text("T: planilla vs Odoo · E: efectivo contado · K: Klap del portal", size=11, color=GRIS))
+        items.append(ft.Text("T: planilla vs Odoo · E: efectivo contado", size=11, color=GRIS))
         return ft.Row(items, spacing=16)
 
     def _letras(self, est):
@@ -290,7 +290,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
 
     def _tabla(self):
         columnas = ["Día", "Planilla", "Odoo", "Dif.", "Ventas", "Efectivo", "Inicial", "Contado", "Dif. efectivo",
-                    "Transf.", "Klap Ferr.", "Portal Ferr.", "Klap Fren.", "Portal Fren.", "Estado"]
+                    "Transf.", "Klap Ferr.", "Klap Fren.", "Estado"]
 
         def monto(v, color=None, negrita=False):
             return ft.DataCell(ft.Text("—" if v is None else pesos(v), size=12, color=GRIS if v is None else color,
@@ -324,8 +324,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
                     dif(None if odoo is None else res.total - odoo.total),
                     ft.DataCell(ft.Text(str(res.ventas), size=12)),
                     monto(res.efectivo), monto(res.efectivo_inicial), monto(res.efectivo_contado), dif(dif_efe),
-                    monto(res.transferencia), monto(fer.klap), monto(res.klap_portal_ferreteria),
-                    monto(fre.klap), monto(res.klap_portal_frenos),
+                    monto(res.transferencia), monto(fer.klap), monto(fre.klap),
                     ft.DataCell(ft.Container(ft.Text(texto, size=11, color=borde, weight=ft.FontWeight.W_600),
                                              bgcolor=fondo, border_radius=10,
                                              padding=ft.Padding.symmetric(horizontal=8, vertical=2))),
@@ -336,8 +335,8 @@ class ResumenMensualPage(PaginaFija, ft.Column):
                 monto(suma["plan"], negrita=True), monto(suma["odoo"], negrita=True),
                 dif(suma["plan"] - suma["odoo"]), ft.DataCell(ft.Text(str(suma["ventas"]), size=12)),
                 monto(suma["efe"], negrita=True), monto(None), monto(None), monto(None),
-                monto(suma["tr"], negrita=True), monto(suma["kfe"], negrita=True), monto(None),
-                monto(suma["kfr"], negrita=True), monto(None), ft.DataCell(ft.Text("")),
+                monto(suma["tr"], negrita=True), monto(suma["kfe"], negrita=True),
+                monto(suma["kfr"], negrita=True), ft.DataCell(ft.Text("")),
             ]))
         tabla = ft.DataTable(
             columns=[ft.DataColumn(ft.Text(c, size=12, weight=ft.FontWeight.W_600),
