@@ -75,7 +75,7 @@ def test_ventas_dia_en_odoo_usa_el_dia_de_chile(monkeypatch):
 def _textos(c, acc):
     if isinstance(getattr(c, "value", None), str):
         acc.append(c.value)
-    for nombre in ("_b", "content", "controls"):
+    for nombre in ("_b", "content", "controls", "columns", "rows", "cells", "label"):
         hijo = getattr(c, nombre, None)
         for h in (hijo if isinstance(hijo, list) else [hijo]):
             if h is not None and hasattr(h, "_i"):
@@ -426,9 +426,10 @@ def test_caja_dia_en_odoo(monkeypatch):
         def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
             if modelo == "pos.order":
                 assert ["state", "in", ["paid", "done", "invoiced"]] in args[0]
-                return [{"id": 1, "amount_total": 10000, "user_id": [2, "ADMIN"]},
-                        {"id": 2, "amount_total": 6000, "user_id": [2, "ADMIN"]},
-                        {"id": 3, "amount_total": 800, "user_id": [2, "ADMIN"]}]      # sin cotización
+                return [{"id": 1, "amount_total": 10000, "user_id": [2, "ADMIN"], "date_order": "2026-12-19 14:00:00"},
+                        {"id": 2, "amount_total": 6000, "user_id": [2, "ADMIN"], "date_order": "2026-12-19 15:00:00"},
+                        {"id": 3, "amount_total": 800, "user_id": [2, "ADMIN"],        # sin cotización
+                         "date_order": "2026-12-20 02:30:00"}]                         # 23:30 del 19 en Chile
             if modelo == "pos.order.line":
                 return [{"order_id": [1, "Caja - 1"], "sale_order_origin_id": [10, "S10"]},
                         {"order_id": [1, "Caja - 1"], "sale_order_origin_id": [10, "S10"]},
@@ -473,7 +474,9 @@ def test_caja_dia_sin_ventas_en_la_caja(monkeypatch):
         def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
             if modelo == "pos.session":
                 return [{"name": "POS/00121", "start_at": "2026-05-16 14:48:49"}] if ["state", "=", "opened"] in args[0] else []
-            return [] if modelo == "pos.order" else [{"amount_total": 1000}, {"amount_total": 2000}]
+            return [] if modelo == "pos.order" else [{"amount_total": 1000, "date_order": "2026-12-16 13:00:00"},
+                                                     {"amount_total": 2000, "date_order": "2026-12-16 20:00:00"},
+                                                     {"amount_total": 9000, "date_order": "2026-12-17 13:00:00"}]
 
     monkeypatch.setattr(odoo, "models", Falso())
     r = odoo.OdooService.get_caja_dia(date(2026, 12, 16))
@@ -554,3 +557,152 @@ def test_tabla_con_caja_sin_cerrar(errores_log):
     textos = _textos(ft.Column(detalle_odoo(odoo)), [])
     assert "La caja no se cerró este día (POS/00121, abierta desde el 16-05)." in textos
     assert any("caja sin cerrar" in t for t in textos)
+
+
+def test_caja_por_rango_en_odoo(monkeypatch):
+    """Un rango de días se lee con una consulta por modelo y se reparte por día de Chile."""
+    from modules.servidor import odoo
+
+    llamadas = []
+
+    class Falso:
+        def execute_kw(self, db, uid, pw, modelo, metodo, args, kw=None):
+            llamadas.append(modelo)
+            if modelo == "pos.order":
+                return [{"id": 1, "amount_total": 5000, "user_id": [8, "Ventas Ferreteria"],
+                         "date_order": "2026-12-18 13:00:00"},
+                        {"id": 2, "amount_total": 7000, "user_id": [7, "Venta Frenos"],
+                         "date_order": "2026-12-19 02:00:00"},          # 23:00 del 18 en Chile
+                        {"id": 3, "amount_total": 4000, "user_id": [7, "Venta Frenos"],
+                         "date_order": "2026-12-19 13:00:00"}]
+            if modelo == "pos.order.line":
+                return []
+            if modelo == "pos.payment":
+                return [{"pos_order_id": [i, "x"], "amount": m, "payment_method_id": [4, "Efectivo"]}
+                        for i, m in ((1, 5000), (2, 7000), (3, 4000))]
+            if modelo == "pos.payment.method":
+                return [{"id": 4, "type": "cash"}]
+            if modelo == "sale.order":
+                return [{"amount_total": 3000, "date_order": "2026-12-17 15:00:00"}]
+            if modelo == "pos.session":
+                if ["state", "=", "opened"] in args[0]:
+                    return []
+                return [{"name": "POS/00122", "start_at": "2026-12-19 11:00:00", "stop_at": "2026-12-19 22:00:00",
+                         "cash_register_balance_start": 0, "cash_register_balance_end": 4000,
+                         "cash_register_balance_end_real": 4000}]
+            raise AssertionError(modelo)
+
+    monkeypatch.setattr(odoo, "models", Falso())
+    r = odoo.OdooService.get_caja_rango(date(2026, 12, 17), date(2026, 12, 19))
+    assert list(r) == [date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 19)]
+    assert not r[date(2026, 12, 17)].desglose and r[date(2026, 12, 17)].total == 3000
+    assert (r[date(2026, 12, 18)].total, r[date(2026, 12, 18)].ventas) == (12000, 2)
+    assert (r[date(2026, 12, 18)].ferreteria.total, r[date(2026, 12, 18)].frenos.total) == (5000, 7000)
+    assert r[date(2026, 12, 19)].total == 4000 and r[date(2026, 12, 19)].efectivo_contado == 4000
+    assert r[date(2026, 12, 18)].cierres == []
+    assert llamadas.count("pos.order") == 1 and llamadas.count("pos.payment") == 1
+
+
+# ───────────────────────────── regla de día cuadrado
+def _res_dia(total=10000, efectivo=4000, klap_fer=6000, inicial=20000, contado=24000, portal_fer=6000):
+    from modules.caja import planilla
+    return planilla.resumir("19-12-26", [
+        _fila(["1", efectivo, "", "", efectivo, "B"]),
+        _fila(["2", klap_fer, "", klap_fer, "", "B"]),
+    ], [[inicial], [contado], [], [], [], [], [], [], [], [portal_fer], [], []])
+
+
+def _odoo_dia(efectivo=4000, tarjeta_fer=6000):
+    from modules.caja.odoo_caja import resumir
+    return resumir([{"id": 1, "monto": efectivo, "usuario": "Ventas Ferreteria"},
+                    {"id": 2, "monto": tarjeta_fer, "usuario": "Ventas Ferreteria"}],
+                   [{"orden": 1, "metodo": "Efectivo", "tipo": "cash", "monto": efectivo},
+                    {"orden": 2, "metodo": "Tarjeta", "tipo": "bank", "monto": tarjeta_fer}])
+
+
+def test_regla_dia_cuadrado():
+    from modules.caja import estado_dia as ed
+
+    assert ed.evaluar(None, None).estado == ed.SIN_DATOS
+    e = ed.evaluar(_res_dia(), _odoo_dia(), 1000)
+    assert e.estado == ed.CUADRADO and e.vendido == 10000
+    assert [(c.clave, c.diferencia) for c in e.controles] == [("T", 0), ("E", 0), ("K", 0)]
+    # redondeo de $600 en Odoo: dentro de la tolerancia
+    assert ed.evaluar(_res_dia(), _odoo_dia(efectivo=3400), 1000).estado == ed.CUADRADO
+    # con tolerancia 0 ya no
+    e = ed.evaluar(_res_dia(), _odoo_dia(efectivo=3400), 0)
+    assert e.estado == ed.DIFERENCIA and e.controles[0].detalle in ("total", "efectivo")
+    # falta plata: contado $20.000 con inicial $20.000 + efectivo $4.000 → −$4.000
+    e = ed.evaluar(_res_dia(contado=20000), _odoo_dia(), 1000)
+    assert e.estado == ed.DIFERENCIA and e.controles[1].diferencia == -4000 and e.diferencia_mayor == -4000
+    # sin contado ni portal: incompleto
+    e = ed.evaluar(_res_dia(contado=""), _odoo_dia(), 1000)
+    assert e.estado == ed.INCOMPLETO and e.controles[1].diferencia is None
+    e = ed.evaluar(_res_dia(portal_fer=""), _odoo_dia(), 1000)
+    assert e.estado == ed.INCOMPLETO and "Ferretería" in e.controles[2].detalle
+    # Odoo sin responder: incompleto; con una diferencia de efectivo manda la diferencia
+    assert ed.evaluar(_res_dia(), None, 1000).estado == ed.INCOMPLETO
+    assert ed.evaluar(_res_dia(contado=10000), None, 1000).estado == ed.DIFERENCIA
+    # portal Klap distinto de la planilla
+    e = ed.evaluar(_res_dia(portal_fer=8000), _odoo_dia(), 1000)
+    assert e.estado == ed.DIFERENCIA and e.controles[2].diferencia == 2000
+
+
+def test_montos_cortos():
+    from modules.servidor.pages.resumen_mensual_page import corto
+    assert corto(1_300_000) == "1,3 M"
+    assert corto(2_000_000) == "2 M"
+    assert corto(30_400) == "30 K"
+    assert corto(-30_400, signo=True) == "−30 K"
+    assert corto(4_000, signo=True) == "+4 K"
+    assert corto(500) == "500"
+
+
+def test_pantalla_resumen_mensual(errores_log, monkeypatch):
+    from modules.caja import planilla
+    from modules.servidor.odoo import OdooService
+
+    hoy = date.today()
+    mes = {date(hoy.year, hoy.month, 1): _res_dia()}
+    if hoy.day >= 2:
+        mes[date(hoy.year, hoy.month, 2)] = _res_dia(contado=20000)          # falta plata
+    monkeypatch.setattr(planilla, "leer_mes", lambda anio, m: mes)
+    monkeypatch.setattr(OdooService, "get_caja_rango",
+                        staticmethod(lambda desde, hasta: {d: _odoo_dia() for d in mes}))
+
+    async def prueba():
+        app = await abrir_app()
+        app.ir("/caja/mensual")
+        pagina = app.page.controls[0].control_page.content
+        for _ in range(40):
+            await app.esperar(0.1)
+            if pagina.datos:
+                break
+        texto = " | ".join(_textos(pagina, []))
+        for esperado in ("Lun", "Dom", "10 K", "Vendido (planilla)", "Días cuadrados", "Cuadrado",
+                         "T: planilla vs Odoo · E: efectivo contado · K: Klap del portal"):
+            assert esperado in texto, (esperado, texto)
+        if hoy.day >= 2:
+            assert "−4 K" in texto and "1 de 2" in texto
+        # vista tabla
+        pagina.selector.selected = ["tabla"]
+        pagina.cambiar_vista()
+        await app.esperar(0.2)
+        texto = " | ".join(_textos(pagina, []))
+        for esperado in ("Planilla", "Dif. efectivo", "Portal Ferr.", "Total", "$10.000"):
+            assert esperado in texto, (esperado, texto)
+        # clic en el día 1 → cuadre de ese día, con "Volver al mes"
+        monkeypatch.setattr(planilla, "leer_dia", lambda fecha: _res_dia())
+        monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo_dia()))
+        pagina.abrir_dia(date(hoy.year, hoy.month, 1))
+        await app.esperar(0.5)
+        dia = app.page.controls[0].control_page.content
+        assert dia.fecha == date(hoy.year, hoy.month, 1) and dia.btn_volver.visible
+        dia.btn_volver.on_click(None)
+        await app.esperar(0.3)
+        assert app.page.controls[0].control_page.content.vista == "tabla"
+        await app.terminar()
+        assert app.errores_envio == [], app.errores_envio
+        assert problemas_en_controles(app.page) == []
+
+    asyncio.run(prueba())

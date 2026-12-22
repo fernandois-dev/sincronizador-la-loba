@@ -7,6 +7,8 @@ Estructura (v2) de cada pestaña de día, con nombre dd-mm-aa:
 - Cuadro CIERRE DE CAJA en O1:P13 (P1 = fecha del día); se anotan a mano P7 (efectivo inicial,
   con el que parte la caja), P8 (efectivo contado), P10 (cierre de lote Klap Ferretería) y P12
   (cierre de lote Klap Frenos). Diferencia efectivo = contado − (inicial + efectivo del día).
+- Sección "REVISIÓN JANINA · PORTAL KLAP" (O15:P19): Janina anota P16 (Klap Ferretería según el
+  portal de Klap) y P18 (Klap Frenos según el portal); P17 y P19 son la diferencia con la planilla.
 
 `resumir()` no toca Google: recibe las filas ya leídas, así se puede probar sin red.
 """
@@ -20,7 +22,7 @@ logger = get_logger(__name__)
 PRIMERA_FILA = 5
 ULTIMA_FILA = 1000
 RANGO_VENTAS = f"A{PRIMERA_FILA}:M{ULTIMA_FILA}"
-RANGO_CIERRE = "P7:P12"
+RANGO_CIERRE = "P7:P19"
 
 # Posición de cada bloque dentro de las filas leídas desde la columna A
 EMPRESAS = {"ferreteria": 0, "frenos": 7}            # A y H
@@ -97,6 +99,8 @@ class ResumenPlanilla:
     efectivo_contado: float | None = None
     cierre_klap_ferreteria: float | None = None
     cierre_klap_frenos: float | None = None
+    klap_portal_ferreteria: float | None = None     # según el portal de Klap (lo anota Janina)
+    klap_portal_frenos: float | None = None
     # celdas con texto donde iba un monto ("F8", ...), contadas como 0
     avisos: list = field(default_factory=list)
     # cada venta con su fila y folio, para "Ver diferencias"
@@ -126,7 +130,7 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
     """Suma las ventas de la pestaña del día.
 
     `filas`: valores de A5:M1000 (lista de filas, cada una lista de celdas; pueden
-    venir cortas). `cierre`: valores de P7:P12 (una celda por fila).
+    venir cortas). `cierre`: valores de P7:P19 (una celda por fila).
 
     Una venta es una fila con Monto total distinto de 0 (las anuladas quedan en 0).
     Una venta con Klap es una fila con monto en la columna Klap.
@@ -171,10 +175,11 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
             elif documento.startswith("B"):
                 emp.boletas += 1
 
-    valores = [(c[0] if c else "") for c in (cierre or [])] + [""] * 6
-    # P7, P8, P10 y P12 → posiciones 0, 1, 3 y 5 de P7:P12
+    valores = [(c[0] if c else "") for c in (cierre or [])] + [""] * 13
+    # P7, P8, P10, P12, P16 y P18 → posiciones 0, 1, 3, 5, 9 y 11 de P7:P19
     for atributo, pos, celda in (("efectivo_inicial", 0, "P7"), ("efectivo_contado", 1, "P8"),
-                                 ("cierre_klap_ferreteria", 3, "P10"), ("cierre_klap_frenos", 5, "P12")):
+                                 ("cierre_klap_ferreteria", 3, "P10"), ("cierre_klap_frenos", 5, "P12"),
+                                 ("klap_portal_ferreteria", 9, "P16"), ("klap_portal_frenos", 11, "P18")):
         if valores[pos] in ("", None):
             continue
         valor = _numero(valores[pos])
@@ -204,3 +209,29 @@ def leer_dia(fecha: date) -> ResumenPlanilla:
     if resumen.avisos:
         logger.warning("Planilla de caja %s: montos que no son números en %s", hoja, ", ".join(resumen.avisos))
     return resumen
+
+
+def leer_mes(anio: int, mes: int) -> dict:
+    """
+    Las pestañas de los días del mes que existen, leídas todas en una sola consulta a Google:
+    {date: ResumenPlanilla}. Los días sin pestaña (domingos, feriados, días futuros) no aparecen.
+    """
+    import calendar
+    from modules.servidor import google_sheet
+
+    libro = google_sheet._get_workbook("workbook_caja")
+    titulos = {ws.title for ws in google_sheet._reintentar_si_se_corta(libro.worksheets)}
+    dias = [date(anio, mes, d) for d in range(1, calendar.monthrange(anio, mes)[1] + 1)]
+    dias = [d for d in dias if nombre_hoja(d) in titulos]
+    if not dias:
+        return {}
+    rangos = []
+    for d in dias:
+        rangos += [f"'{nombre_hoja(d)}'!{RANGO_VENTAS}", f"'{nombre_hoja(d)}'!{RANGO_CIERRE}"]
+    respuesta = google_sheet._reintentar_si_se_corta(
+        lambda: libro.values_batch_get(rangos, params={"valueRenderOption": "UNFORMATTED_VALUE"}))
+    bloques = [r.get("values", []) for r in respuesta.get("valueRanges", [])]
+    resultado = {}
+    for i, d in enumerate(dias):
+        resultado[d] = resumir(nombre_hoja(d), bloques[2 * i], bloques[2 * i + 1])
+    return resultado
