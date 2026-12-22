@@ -15,7 +15,7 @@ import flet as ft
 
 from components.custom_buttons import boton_cargar_datos
 from logger_config import get_logger
-from modules.caja import cruce as cruce_caja, odoo_caja, planilla
+from modules.caja import cruce as cruce_caja, estado_dia, odoo_caja, planilla
 from modules.servidor.odoo import OdooService
 from utilities.flet_compat import PaginaFija, abrir_dialogo, cerrar_dialogo, en_pagina, tarea_async
 
@@ -127,7 +127,7 @@ def detalle_odoo(odoo):
     return lineas
 
 
-def tabla_por_medio(res, odoo):
+def tabla_por_medio(res, odoo, tol=0):
     """Planilla, Odoo y diferencia por empresa y medio de pago."""
     fer, fre = res.ferreteria, res.frenos
     filas = [
@@ -140,8 +140,8 @@ def tabla_por_medio(res, odoo):
         ("Klap Frenos", fre.klap, odoo.tarjeta_frenos.total),
     ]
 
-    contado_planilla, contado_odoo = res.efectivo_contado, odoo.efectivo_contado
-    filas.append(("Efectivo contado (cierre)", contado_planilla, contado_odoo))
+    filas.append(("Efectivo inicial (apertura)", res.efectivo_inicial, odoo.efectivo_apertura))
+    filas.append(("Efectivo contado (cierre)", res.efectivo_contado, odoo.efectivo_contado))
 
     def celda(texto, ancho, negrita=False, color=None, alinear=ft.TextAlign.RIGHT):
         return ft.Text(texto, width=ancho, size=12, text_align=alinear, color=color,
@@ -160,10 +160,10 @@ def tabla_por_medio(res, odoo):
                 celda("—", 120, color=GRIS)], spacing=8))
             continue
         dif = de_planilla - de_odoo
+        color = VERDE if not round(dif) else (GRIS if abs(dif) <= tol else ROJO)   # gris: dentro de la tolerancia
         controles.append(ft.Row([
             celda(etiqueta, 190, alinear=ft.TextAlign.LEFT), celda(pesos(de_planilla), 120),
-            celda(pesos(de_odoo), 120), celda(pesos(dif) if round(dif) else "✓", 120, True,
-                                              ROJO if round(dif) else VERDE)], spacing=8))
+            celda(pesos(de_odoo), 120), celda(pesos(dif) if round(dif) else "✓", 120, True, color)], spacing=8))
     return ft.Column(controles, spacing=3)
 
 
@@ -177,11 +177,20 @@ class CuadreCajaPage(PaginaFija, ft.Column):
         self.scroll = ft.ScrollMode.AUTO
         self.spacing = 16
         self.fecha = datetime.date.today()
+        try:
+            if params.get("fecha"):
+                self.fecha = min(datetime.date.fromisoformat(str(params["fecha"])), datetime.date.today())
+        except ValueError:
+            pass
+        self.tolerancia = estado_dia.TOLERANCIA_DEFECTO
+        self.volver_mes = params.get("volver_mes")
+        self.volver_vista = params.get("volver_vista") or "calendario"
 
         self.txt_fecha = ft.TextField(value=self.fecha.strftime("%d/%m/%Y"), label="Día", width=130, height=38,
                                       text_size=13, read_only=True)
         self.btn_siguiente = ft.IconButton(ft.Icons.CHEVRON_RIGHT, tooltip="Día siguiente (Alt+→)",
-                                           on_click=lambda e: self.mover_dia(1), disabled=True)
+                                           on_click=lambda e: self.mover_dia(1),
+                                           disabled=self.fecha >= datetime.date.today())
         self.date_picker = ft.DatePicker(
             first_date=datetime.datetime(2025, 1, 1),
             last_date=datetime.datetime(datetime.date.today().year + 1, 12, 31),
@@ -192,8 +201,14 @@ class CuadreCajaPage(PaginaFija, ft.Column):
         self.progreso = ft.ProgressBar(visible=False)
         self.contenido = ft.Column(spacing=20)
 
+        self.btn_volver = ft.TextButton(
+            "Volver al mes", icon=ft.Icons.ARROW_BACK, visible=bool(self.volver_mes),
+            tooltip="Vuelve al resumen mensual",
+            on_click=lambda e: self.page.custom_go("/caja/mensual", {"mes": self.volver_mes,
+                                                                     "vista": self.volver_vista}))
         self.controls = [
             ft.Row([
+                self.btn_volver,
                 ft.IconButton(ft.Icons.CHEVRON_LEFT, tooltip="Día anterior (Alt+←)",
                               on_click=lambda e: self.mover_dia(-1)),
                 self.txt_fecha,
@@ -243,6 +258,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
     @tarea_async
     async def cargar(self):
         fecha = self.fecha
+        self.tolerancia = estado_dia.tolerancia()
         self.progreso.visible = True
         self.txt_estado.value = f"Leyendo la pestaña {planilla.nombre_hoja(fecha)} y Odoo..."
         self.page.update()
@@ -279,8 +295,10 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                 ft.Divider(height=8),
                 linea_detalle("Ferretería", fer.total, ventas(fer.ventas)),
                 linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
-                linea_detalle("Efectivo", res.efectivo, _contra_cierre(res.efectivo, res.efectivo_contado,
-                                                                        "contado")),
+                linea_detalle("Efectivo", res.efectivo,
+                              ("" if res.efectivo_inicial is None else f"inicial: {pesos(res.efectivo_inicial)} · ")
+                              + _contra_cierre(res.efectivo + (res.efectivo_inicial or 0), res.efectivo_contado,
+                                               "contado")),
                 linea_detalle("Transferencia", res.transferencia,
                               ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
                 linea_detalle("Klap (total)", fer.klap + fre.klap, ventas(fer.ventas_klap + fre.ventas_klap)),
@@ -347,7 +365,7 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                                                            color=VERDE if dif_ventas == 0 else ROJO)]),
                 ], spacing=48),
                 ft.Text(explicacion, size=12, color=color),
-                *([ft.Divider(height=12), tabla_por_medio(res, odoo)] if desglose else []),
+                *([ft.Divider(height=12), tabla_por_medio(res, odoo, self.tolerancia)] if desglose else []),
                 ft.Row([self._boton_diferencias()], alignment=ft.MainAxisAlignment.END),
             ]), ancho=ANCHO_RECUADRO * 2 + ESPACIO, borde=color))
             controles.append(ft.Text(
@@ -510,7 +528,11 @@ def _venta(v):
 
 
 def _orden(o):
-    return " · ".join(x for x in (o.get("hora"), o.get("vendedor")) if x)
+    return " · ".join(x for x in (o.get("hora"), o.get("vendedor"), _medios(o)) if x)
+
+
+def _medios(o):
+    return " + ".join(m.capitalize() for m in o.get("medios") or ())
 
 
 def _sospechosos(o):
@@ -535,8 +557,16 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         return _fila_diferencia(
             f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
             f"{_venta(p.venta)}  ·  planilla {pesos(p.venta.monto)} / Odoo {pesos(p.orden['monto'])}"
-            + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else ""),
+            + (f"  ·  {p.orden['hora']}" if p.orden.get("hora") else "")
+            + (f"  ·  pagada con {_medios(p.orden)} en Odoo" if p.medio_distinto else ""),
             f"{signo}{pesos(p.diferencia)}", _sospechosos(p.orden), productos=p.orden.get("productos"),
+            creada=_creada(p.orden))
+
+    def par_medio(p):
+        return _fila_diferencia(
+            f"Folio {p.venta.folio or 'sin folio'}  ·  Odoo {p.orden['nombre']}",
+            f"Planilla: {_venta(p.venta)}  ·  Odoo: {_orden(p.orden)}",
+            pesos(p.venta.monto), _sospechosos(p.orden), productos=p.orden.get("productos"),
             creada=_creada(p.orden))
 
     controles = [ft.Text(f"{ventas(c.exactos)} con su par exacto en Odoo.", size=13)]
@@ -549,6 +579,11 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         "Solo en la planilla", "Ventas sin una orden de Odoo con un monto parecido: ¿cobradas sin pasar por Odoo?",
         ft.Icons.TABLE_CHART, ROJO, solo_planilla, suma(v.monto for v in c.solo_planilla))
     controles += _seccion_diferencias(
+        "Medio de pago distinto", "Mismo monto, pero la planilla y Odoo tienen otro medio de pago. No cambia el "
+                                  "total del día, pero descuadra el efectivo o la máquina.",
+        ft.Icons.PAYMENTS, ft.Colors.AMBER_800, [par_medio(p) for p in c.medios_distintos],
+        suma(p.venta.monto for p in c.medios_distintos))
+    controles += _seccion_diferencias(
         "Montos distintos", "Probablemente la misma venta, con otro precio en la caja que en Odoo "
                             "(diferencia = planilla − Odoo).",
         ft.Icons.COMPARE_ARROWS, ft.Colors.AMBER_800, [par(p) for p in c.distintos],
@@ -560,7 +595,7 @@ def dialogo_diferencias(fecha, c, al_cerrar):
         ft.Divider(height=8),
         ft.Text(f"Diferencia explicada: {pesos(c.diferencia_total)} (planilla − Odoo).", size=13,
                 weight=ft.FontWeight.BOLD),
-        ft.Text("Se empareja por monto, porque Odoo no guarda el folio de la boleta.", size=11, italic=True,
+        ft.Text("Se empareja por monto, medio de pago y empresa, porque Odoo no guarda el folio de la boleta.", size=11, italic=True,
                 color=GRIS),
     ]
     return ft.AlertDialog(

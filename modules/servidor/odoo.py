@@ -1750,11 +1750,17 @@ class OdooService:
 
     @staticmethod
     def get_caja_dia(fecha: date):
+        """Lo cobrado en la caja de Odoo en un día de Chile (ver get_caja_rango)."""
+        return OdooService.get_caja_rango(fecha, fecha)[fecha]
+
+    @staticmethod
+    def get_caja_rango(desde: date, hasta: date) -> dict:
         """
-        Lo cobrado en la caja de Odoo (Punto de Venta) en un día de Chile, por empresa y medio de
-        pago (modules/caja/odoo_caja.py). La empresa sale del usuario de la cotización que se
-        cobró. Si ese día no hubo ventas en la caja (antes del 18-12-2026), usa el total de las
-        órdenes de venta, sin desglose. Retorna odoo_caja.ResumenOdoo.
+        Lo cobrado en la caja de Odoo (Punto de Venta) día por día entre `desde` y `hasta`
+        (días de Chile, ambos incluidos), por empresa y medio de pago (modules/caja/odoo_caja.py),
+        con unas pocas consultas para todo el rango. La empresa sale del usuario de la cotización
+        que se cobró. Los días sin ventas en la caja (antes del 18-12-2026) usan el total de las
+        órdenes de venta, sin desglose. Retorna {date: odoo_caja.ResumenOdoo} con todos los días.
         """
         from zoneinfo import ZoneInfo
         from datetime import timedelta
@@ -1762,57 +1768,87 @@ class OdooService:
 
         tz = ZoneInfo("America/Santiago")
         tz_utc = ZoneInfo("UTC")
-        inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=tz)
-        fin = inicio + timedelta(days=1)
         formato = "%Y-%m-%d %H:%M:%S"
+        inicio = datetime(desde.year, desde.month, desde.day, tzinfo=tz)
+        fin = datetime(hasta.year, hasta.month, hasta.day, tzinfo=tz) + timedelta(days=1)
+        rango = [["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+                 ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)]]
+        dias = [desde + timedelta(days=i) for i in range((hasta - desde).days + 1)]
+
+        def dia_de(texto):
+            return datetime.strptime(texto, formato).replace(tzinfo=tz_utc).astimezone(tz).date()
+
         ordenes = models.execute_kw(
             db, uid, password, "pos.order", "search_read",
-            [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
-              ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
-              ["state", "in", ["paid", "done", "invoiced"]]]],
-            {"fields": ["amount_total", "user_id"]},
+            [rango + [["state", "in", ["paid", "done", "invoiced"]]]],
+            {"fields": ["amount_total", "user_id", "date_order"]},
         )
-        cierres, caja_abierta = OdooService._cierres_caja(inicio, fin)
-        if not ordenes:
-            base = OdooService.get_ventas_dia(fecha)
-            return odoo_caja.ResumenOdoo(total=base["total"], ventas=base["ventas"], desglose=False,
-                                         cierres=cierres, caja_abierta=caja_abierta)
-
         ids = [o["id"] for o in ordenes]
-        lineas = models.execute_kw(db, uid, password, "pos.order.line", "search_read",
-                                   [[["order_id", "in", ids], ["sale_order_origin_id", "!=", False]]],
-                                   {"fields": ["order_id", "sale_order_origin_id"]})
-        cotizacion = {l["order_id"][0]: l["sale_order_origin_id"][0] for l in lineas}
-        usuario_cotizacion = {}
-        if cotizacion:
-            for s in models.execute_kw(db, uid, password, "sale.order", "read",
-                                       [sorted(set(cotizacion.values()))], {"fields": ["user_id"]}):
-                usuario_cotizacion[s["id"]] = s["user_id"][1] if s.get("user_id") else ""
+        cotizacion, usuario_cotizacion, pagos, tipos = {}, {}, [], {}
+        if ids:
+            lineas = models.execute_kw(db, uid, password, "pos.order.line", "search_read",
+                                       [[["order_id", "in", ids], ["sale_order_origin_id", "!=", False]]],
+                                       {"fields": ["order_id", "sale_order_origin_id"]})
+            cotizacion = {l["order_id"][0]: l["sale_order_origin_id"][0] for l in lineas}
+            if cotizacion:
+                for so in models.execute_kw(db, uid, password, "sale.order", "read",
+                                            [sorted(set(cotizacion.values()))], {"fields": ["user_id"]}):
+                    usuario_cotizacion[so["id"]] = so["user_id"][1] if so.get("user_id") else ""
+            pagos = models.execute_kw(db, uid, password, "pos.payment", "search_read",
+                                      [[["pos_order_id", "in", ids]]],
+                                      {"fields": ["pos_order_id", "amount", "payment_method_id"]})
+            id_metodos = sorted({p["payment_method_id"][0] for p in pagos if p.get("payment_method_id")})
+            if id_metodos:
+                tipos = {m["id"]: m.get("type") for m in models.execute_kw(
+                    db, uid, password, "pos.payment.method", "read", [id_metodos], {"fields": ["type"]})}
 
-        pagos = models.execute_kw(db, uid, password, "pos.payment", "search_read",
-                                  [[["pos_order_id", "in", ids]]],
-                                  {"fields": ["pos_order_id", "amount", "payment_method_id"]})
-        id_metodos = sorted({p["payment_method_id"][0] for p in pagos if p.get("payment_method_id")})
-        tipos = {m["id"]: m.get("type") for m in models.execute_kw(
-            db, uid, password, "pos.payment.method", "read", [id_metodos], {"fields": ["type"]})} if id_metodos else {}
+        por_dia = {d: ([], []) for d in dias}
+        dia_orden = {}
+        for o in ordenes:
+            d = dia_de(o["date_order"])
+            if d not in por_dia:
+                continue
+            dia_orden[o["id"]] = d
+            por_dia[d][0].append({"id": o["id"], "monto": o["amount_total"],
+                                  "usuario": usuario_cotizacion.get(cotizacion.get(o["id"]))
+                                  or (o["user_id"][1] if o.get("user_id") else "")})
+        for p in pagos:
+            d = dia_orden.get(p["pos_order_id"][0])
+            if d is None:
+                continue
+            por_dia[d][1].append({"orden": p["pos_order_id"][0], "monto": p["amount"],
+                                  "metodo": p["payment_method_id"][1] if p.get("payment_method_id") else "",
+                                  "tipo": tipos.get(p["payment_method_id"][0]) if p.get("payment_method_id") else None})
 
-        resumen = odoo_caja.resumir(
-            [{"id": o["id"], "monto": o["amount_total"],
-              "usuario": usuario_cotizacion.get(cotizacion.get(o["id"]))
-              or (o["user_id"][1] if o.get("user_id") else "")} for o in ordenes],
-            [{"orden": p["pos_order_id"][0], "monto": p["amount"],
-              "metodo": p["payment_method_id"][1] if p.get("payment_method_id") else "",
-              "tipo": tipos.get(p["payment_method_id"][0]) if p.get("payment_method_id") else None}
-             for p in pagos],
-        )
-        resumen.cierres, resumen.caja_abierta = cierres, caja_abierta
-        return resumen
+        # días sin ventas en la caja: total de las órdenes de venta (una consulta para todos)
+        sin_caja = [d for d in dias if not por_dia[d][0]]
+        ventas_sin_caja = {}
+        if sin_caja:
+            for so in models.execute_kw(db, uid, password, "sale.order", "search_read",
+                                        [rango + [["state", "in", ["sale", "done"]]]],
+                                        {"fields": ["amount_total", "date_order"]}):
+                d = dia_de(so["date_order"])
+                total, n = ventas_sin_caja.get(d, (0, 0))
+                ventas_sin_caja[d] = (total + so["amount_total"], n + 1)
+
+        cierres, caja_abierta = OdooService._cierres_caja(inicio, fin)
+        resultado = {}
+        for d in dias:
+            if por_dia[d][0]:
+                resumen = odoo_caja.resumir(*por_dia[d])
+            else:
+                total, n = ventas_sin_caja.get(d, (0, 0))
+                resumen = odoo_caja.ResumenOdoo(total=total, ventas=n, desglose=False)
+            resumen.cierres = cierres.get(d, [])
+            resumen.caja_abierta = caja_abierta
+            resultado[d] = resumen
+        return resultado
 
     @staticmethod
     def _cierres_caja(inicio, fin):
         """
-        Sesiones de la caja (Punto de Venta) cerradas entre `inicio` y `fin` (datetimes de Chile)
-        como [odoo_caja.CierreCaja], y la sesión que sigue abierta, si hay
+        Sesiones de la caja (Punto de Venta) cerradas entre `inicio` y `fin` (datetimes de Chile):
+        {date del cierre: [odoo_caja.CierreCaja]}, y la sesión que sigue abierta, si hay
         ("POS/00121, abierta desde el 16-05"), o None.
         """
         from zoneinfo import ZoneInfo
@@ -1833,14 +1869,17 @@ class OdooService:
               ["state", "in", ["closing_control", "closed"]]]],
             {"fields": campos, "order": "stop_at"},
         )
-        cierres = [odoo_caja.CierreCaja(
-            sesion=s["name"],
-            apertura_hora=chile(s["start_at"]).strftime("%d-%m %H:%M") if s.get("start_at") else "",
-            cierre_hora=chile(s["stop_at"]).strftime("%H:%M"),
-            apertura=s.get("cash_register_balance_start") or 0,
-            esperado=s.get("cash_register_balance_end") or 0,
-            contado=s.get("cash_register_balance_end_real") or 0,
-        ) for s in cerradas]
+        cierres = {}
+        for s in cerradas:
+            cierre = chile(s["stop_at"])
+            cierres.setdefault(cierre.date(), []).append(odoo_caja.CierreCaja(
+                sesion=s["name"],
+                apertura_hora=chile(s["start_at"]).strftime("%d-%m %H:%M") if s.get("start_at") else "",
+                cierre_hora=cierre.strftime("%H:%M"),
+                apertura=s.get("cash_register_balance_start") or 0,
+                esperado=s.get("cash_register_balance_end") or 0,
+                contado=s.get("cash_register_balance_end_real") or 0,
+            ))
         abiertas = models.execute_kw(
             db, uid, password, "pos.session", "search_read",
             [[["state", "=", "opened"], ["start_at", "<", fin.astimezone(tz_utc).strftime(formato)]]],
@@ -1922,8 +1961,10 @@ class OdooService:
     @staticmethod
     def get_ordenes_dia(fecha: date, precio_sospechoso: float = 10) -> list:
         """
-        Órdenes de venta confirmadas de un día de Chile, una por una, para "Ver diferencias"
-        del cuadre de caja. Cada una: {"nombre", "monto", "hora" (HH:MM de Chile), "cliente",
+        Ventas de Odoo de un día de Chile, una por una, para "Ver diferencias" del cuadre de caja.
+        Si ese día se cobró en la caja (Punto de Venta) son las órdenes de la caja, las mismas del
+        total del cuadre, con su medio de pago y empresa (_ordenes_caja_dia); si no, las órdenes
+        de venta confirmadas. Cada una: {"nombre", "monto", "hora" (HH:MM de Chile), "cliente",
         "vendedor", "productos": [{"nombre", "cantidad", "precio", "total"}],
         "sospechosos": [(producto, precio unitario)], "creada": "dd-mm" o None}; `sospechosos`
         son las líneas con precio unitario mayor que 0 y menor que `precio_sospechoso` (ej. $1:
@@ -1939,11 +1980,14 @@ class OdooService:
         inicio = datetime(fecha.year, fecha.month, fecha.day, tzinfo=tz)
         fin = inicio + timedelta(days=1)
         formato = "%Y-%m-%d %H:%M:%S"
+        rango = [["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
+                 ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)]]
+        de_caja = OdooService._ordenes_caja_dia(rango, precio_sospechoso)
+        if de_caja:
+            return de_caja
         ordenes = models.execute_kw(
             db, uid, password, "sale.order", "search_read",
-            [[["date_order", ">=", inicio.astimezone(tz_utc).strftime(formato)],
-              ["date_order", "<", fin.astimezone(tz_utc).strftime(formato)],
-              ["state", "in", ["sale", "done"]]]],
+            [rango + [["state", "in", ["sale", "done"]]]],
             {"fields": ["name", "amount_total", "date_order", "create_date", "partner_id", "user_id"],
              "order": "date_order"},
         )
@@ -1982,6 +2026,83 @@ class OdooService:
                 "productos": lista,
                 "sospechosos": [(l["nombre"], l["precio"]) for l in lista if 0 < l["precio"] < precio_sospechoso],
                 "creada": creada,
+            })
+        return resultado
+
+    @staticmethod
+    def _ordenes_caja_dia(rango: list, precio_sospechoso: float) -> list:
+        """
+        Órdenes cobradas en la caja (Punto de Venta) en `rango`, con la forma de get_ordenes_dia más
+        "medios" (["efectivo", "tarjeta", "transferencia"]) y "empresa" ("ferreteria", "frenos" o
+        None, según el usuario de la cotización). Las de monto 0 no son ventas.
+        """
+        from zoneinfo import ZoneInfo
+        from modules.caja import odoo_caja
+
+        ordenes = [o for o in models.execute_kw(
+            db, uid, password, "pos.order", "search_read",
+            [rango + [["state", "in", ["paid", "done", "invoiced"]]]],
+            {"fields": ["name", "amount_total", "date_order", "partner_id", "user_id"], "order": "date_order"},
+        ) if round(o["amount_total"] or 0)]
+        if not ordenes:
+            return []
+        ids = [o["id"] for o in ordenes]
+        lineas = models.execute_kw(
+            db, uid, password, "pos.order.line", "search_read", [[["order_id", "in", ids]]],
+            {"fields": ["order_id", "full_product_name", "qty", "price_unit", "price_subtotal_incl",
+                        "sale_order_origin_id"], "order": "order_id, id"})
+        pagos = models.execute_kw(
+            db, uid, password, "pos.payment", "search_read", [[["pos_order_id", "in", ids]]],
+            {"fields": ["pos_order_id", "amount", "payment_method_id"]})
+        id_metodos = sorted({p["payment_method_id"][0] for p in pagos if p.get("payment_method_id")})
+        tipos = {}
+        if id_metodos:
+            tipos = {m["id"]: m.get("type") for m in models.execute_kw(
+                db, uid, password, "pos.payment.method", "read", [id_metodos], {"fields": ["type"]})}
+
+        productos, cotizacion = {}, {}
+        for linea in lineas:
+            orden = linea["order_id"][0]
+            if linea.get("sale_order_origin_id"):
+                cotizacion[orden] = linea["sale_order_origin_id"]
+            productos.setdefault(orden, []).append({
+                "nombre": (linea["full_product_name"] or "").split("\n")[0],
+                "cantidad": linea["qty"],
+                "precio": linea["price_unit"],
+                "total": linea["price_subtotal_incl"],
+            })
+        vendedor = {}
+        if cotizacion:
+            vendedor = {so["id"]: so["user_id"][1] if so.get("user_id") else "" for so in models.execute_kw(
+                db, uid, password, "sale.order", "read",
+                [sorted({c[0] for c in cotizacion.values()})], {"fields": ["user_id"]})}
+        # neto por medio: el vuelto llega como pago negativo en efectivo
+        netos = {}
+        for p in pagos:
+            metodo = p.get("payment_method_id") or [None, ""]
+            medio = odoo_caja.medio_de_pago(metodo[1], tipos.get(metodo[0]))
+            if medio:
+                de_orden = netos.setdefault(p["pos_order_id"][0], {})
+                de_orden[medio] = de_orden.get(medio, 0) + p["amount"]
+
+        resultado = []
+        for o in ordenes:
+            hora = datetime.strptime(o["date_order"], "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo("America/Santiago"))
+            lista = productos.get(o["id"], [])
+            so = cotizacion.get(o["id"])
+            usuario = (vendedor.get(so[0]) if so else "") or (o["user_id"][1] if o.get("user_id") else "")
+            resultado.append({
+                "nombre": o["name"],
+                "monto": o["amount_total"],
+                "hora": hora.strftime("%H:%M"),
+                "cliente": o["partner_id"][1] if o.get("partner_id") else "",
+                "vendedor": usuario,
+                "productos": lista,
+                "sospechosos": [(l["nombre"], l["precio"]) for l in lista if 0 < l["precio"] < precio_sospechoso],
+                "creada": None,          # la fecha de la caja es la del cobro
+                "medios": sorted(m for m, neto in netos.get(o["id"], {}).items() if round(neto) > 0),
+                "empresa": odoo_caja.empresa_de_usuario(usuario),
             })
         return resultado
 

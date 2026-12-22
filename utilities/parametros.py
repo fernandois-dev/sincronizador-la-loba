@@ -103,6 +103,11 @@ GRUPOS = (
                    "lo que va después de /folders/ en su enlace."),
     ), nota="La cuenta de servicio de credentials.json tiene que tener acceso a cada planilla y carpeta: "
             "compártelas con el correo que aparece en ese archivo (client_email)."),
+    Grupo("caja", "Caja", "POINT_OF_SALE", "Cuadre de caja y resumen mensual.", (
+        _cfg("CAJA", "tolerancia", "Tolerancia de cuadre", tipo=ENTERO, defecto="1000",
+             ayuda="Pesos de diferencia que se aceptan como cuadrado (redondeos de productos a granel). "
+                   "0 = tienen que ser iguales."),
+    )),
     Grupo("empresa", "Empresa", "BUSINESS", "Datos que aparecen en las órdenes de compra.", (
         _cfg("EMPRESA", "nombre", "Nombre"),
         _cfg("EMPRESA", "ciudad", "Ciudad", ayuda="Ejemplo: Talca, Chile"),

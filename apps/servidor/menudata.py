@@ -50,6 +50,13 @@ class MenuData:
                         selected_icon=ft.Icons.FACT_CHECK_OUTLINED,
                         color=ft.Colors.GREEN_800,
                     ),
+                    ControlGroup(
+                        name="caja/mensual",
+                        label="Resumen mensual",
+                        icon=ft.Icons.CALENDAR_MONTH,
+                        selected_icon=ft.Icons.CALENDAR_MONTH_OUTLINED,
+                        color=ft.Colors.GREEN_800,
+                    ),
                 ],
             ),
             ControlGroup(
