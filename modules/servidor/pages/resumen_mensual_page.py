@@ -237,7 +237,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
             fondo, borde, texto = COLORES[est]
             items.append(ft.Row([ft.Container(width=14, height=14, bgcolor=fondo, border=ft.Border.all(2, borde),
                                               border_radius=3), ft.Text(texto, size=11, color=GRIS)], spacing=4))
-        items.append(ft.Text("T: planilla vs Odoo · E: efectivo contado", size=11, color=GRIS))
+        items.append(ft.Text("T: planilla vs Odoo · E: efectivo contado · R: efectivo recibido", size=11, color=GRIS))
         return ft.Row(items, spacing=16)
 
     def _letras(self, est):
@@ -289,7 +289,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
         return ft.Column(filas, spacing=6)
 
     def _tabla(self):
-        columnas = ["Día", "Planilla", "Odoo", "Dif.", "Ventas", "Efectivo", "Inicial", "Gastos", "Contado", "Dif. efectivo",
+        columnas = ["Día", "Planilla", "Odoo", "Dif.", "Ventas", "Efectivo", "Inicial", "Gastos", "Contado", "Dif. efectivo", "Recibido",
                     "Transf.", "Klap Ferr.", "Klap Fren.", "Estado"]
 
         def monto(v, color=None, negrita=False):
@@ -325,7 +325,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
                     dif(None if odoo is None else res.total - odoo.total),
                     ft.DataCell(ft.Text(str(res.ventas), size=12)),
                     monto(res.efectivo), monto(res.efectivo_inicial),
-                    monto(res.total_gastos or None), monto(res.efectivo_contado), dif(dif_efe),
+                    monto(res.total_gastos or None), monto(res.efectivo_contado), dif(dif_efe), monto(res.efectivo_recibido),
                     monto(res.transferencia), monto(fer.klap), monto(fre.klap),
                     ft.DataCell(ft.Container(ft.Text(texto, size=11, color=borde, weight=ft.FontWeight.W_600),
                                              bgcolor=fondo, border_radius=10,
@@ -337,7 +337,7 @@ class ResumenMensualPage(PaginaFija, ft.Column):
                 monto(suma["plan"], negrita=True), monto(suma["odoo"], negrita=True),
                 dif(suma["plan"] - suma["odoo"]), ft.DataCell(ft.Text(str(suma["ventas"]), size=12)),
                 monto(suma["efe"], negrita=True), monto(None), monto(suma["gastos"] or None, negrita=True),
-                monto(None), monto(None),
+                monto(None), monto(None), monto(None),
                 monto(suma["tr"], negrita=True), monto(suma["kfe"], negrita=True),
                 monto(suma["kfr"], negrita=True), ft.DataCell(ft.Text("")),
             ]))

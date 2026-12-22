@@ -7,6 +7,8 @@ los redondeos de productos a granel):
   Ferretería, Frenos, Efectivo, Transferencia, Klap Ferretería y Klap Frenos.
 - E, el efectivo existe: contado = efectivo inicial + efectivo del día − gastos menores (lo más
   importante).
+- R, el efectivo que recibe Janina: recibido = lo que contó la caja (o lo que debe haber, si la caja
+  no anotó su conteo). Solo si está anotado (desde el 22-12-2026).
 
 Estado del día: "diferencia" si algún control pasa la tolerancia; si no, "incompleto" si falta un
 dato (sin efectivo contado, Odoo sin responder); si no, "cuadrado". Sin pestaña
@@ -26,7 +28,7 @@ TOLERANCIA_DEFECTO = 1000
 
 @dataclass
 class Control:
-    clave: str                      # "T" o "E"
+    clave: str                      # "T", "E" o "R"
     nombre: str
     diferencia: float | None        # None: falta un dato para calcularla
     detalle: str = ""               # qué parte no cuadra o qué falta
@@ -94,6 +96,12 @@ def evaluar(res, odoo, tol: float = TOLERANCIA_DEFECTO) -> EstadoDia:
         dif = res.efectivo_contado - res.efectivo_esperado
         controles.append(Control("E", "Efectivo contado", dif,
                                  "" if res.efectivo_inicial is not None else "sin efectivo inicial"))
+
+    if res.efectivo_recibido is not None:
+        contado = res.efectivo_contado
+        controles.append(Control(
+            "R", "Efectivo recibido", res.efectivo_recibido - (res.efectivo_esperado if contado is None else contado),
+            "contra lo que debe haber" if contado is None else "contra lo contado en la caja"))
 
     estados = [c.estado(tol) for c in controles]
     estado = DIFERENCIA if DIFERENCIA in estados else INCOMPLETO if INCOMPLETO in estados else CUADRADO
