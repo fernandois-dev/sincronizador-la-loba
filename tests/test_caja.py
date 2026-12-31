@@ -858,3 +858,28 @@ def test_detalle_muestra_gastos_y_recibido():
     for esperado in ("gastos: -$1.500", "Gastos menores (caja chica)", "Retiro de caja $1.500", "contado: $22.500",
                      "Efectivo recibido (Janina)", "debe haber $22.500 (dif. -$500) · la caja contó $22.500 (dif. -$500)"):
         assert esperado in vistos, (esperado, vistos)
+
+
+def test_cierre_formato_31_12_2026():
+    """Resumen ordenado por Klap y efectivo (datos del 28-12-2026): mismos nombres de fila, otras posiciones."""
+    from modules.caja import estado_dia as ed
+    from modules.caja.planilla import resumir
+
+    cierre = [["CIERRE DE CAJA", 46384, "", "INGRESO SISTEMA"], ["Resumen Planilla"], ["Total Transferencia", 0],
+              ["Klap Ferretería", 267250, "", "Cierre Klap Ferretería", 306400],
+              ["", "", "", "Diferencia Klap Ferretería", 39150],
+              ["Klap Frenos", 104250, "", "Cierre Klap Frenos", 131750], ["", "", "", "Diferencia Klap Frenos", 27500],
+              ["Klap Total", 371500, "", "Total Klap", 438150], ["", "", "", "Diferencia Klap Total", 66650],
+              ["Efectivo inicial (apertura)", 115000, "", "Efectivo contado por Cajero", 522250],
+              ["Retiro Caja (Gasto menor)", 4500, "", "Diferencia entre conteos", -9950],
+              ["Efectivo en Ventas", 472240], ["Total Efectivo", 582740, "", "Recepcion de efectivo", 512300],
+              ["", "", "", "Diferencia Efectivo", -70440], ["", "", "", "Diferencia General", -3790],
+              ["", "", "", "Monto Odoo", ""], ["", "", "", "Diferencia Odoo", ""],
+              ["Total Ventas del día", 843740, "", "Total del día (menos apertura)", 839950], [],
+              ["Amarillo: se anota a mano · Verde: cuadra · Rojo: no cuadra · Negativo: falta plata"]]
+    res = resumir("28-12-26", [_fila(["1", 472240, "", "", 472240, "B"])], cierre)
+    assert (res.efectivo_inicial, res.efectivo_contado, res.efectivo_recibido, res.total_gastos) == (
+        115000, 522250, 512300, 4500)
+    assert (res.cierre_klap_ferreteria, res.cierre_klap_frenos, res.efectivo_esperado, res.avisos) == (
+        306400, 131750, 582740, [])
+    assert ed.evaluar(res, None, 0).controles[2].diferencia == -9950
