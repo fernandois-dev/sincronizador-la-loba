@@ -4,12 +4,19 @@ Estructura (v2) de cada pestaña de día, con nombre dd-mm-aa:
 - Ferretería en A:F y Frenos en H:M, encabezados en la fila 4, ventas desde la fila 5:
   Folio (n° de boleta o factura) | Monto total | Transferencia | Klap | Efectivo | Documento (B/F).
 - Cada empresa tiene su propia máquina Klap.
-- Cuadro CIERRE DE CAJA en O1:P13 (P1 = fecha del día); se anotan a mano P7 (efectivo inicial,
-  con el que parte la caja), P8 (efectivo contado), P10 (cierre de lote Klap Ferretería) y P12
-  (cierre de lote Klap Frenos). Diferencia efectivo = contado − (inicial + efectivo del día).
+- Cuadros de cierre en O1:S30. Cada monto se busca por el nombre de su fila (columna O → monto en
+  P, columna R → monto en S), así que las filas pueden moverse:
+  - CIERRE DE CAJA (lo anota la caja): efectivo inicial, efectivo contado y, desde el 22-12-2026,
+    retiro de caja (gastos menores).
+  - INGRESO SISTEMA (lo anota Janina, desde el 22-12-2026): cierre de lote de cada máquina Klap y
+    recepción de efectivo (lo que ella cuenta, incluido el inicial). Antes los cierres Klap estaban
+    en CIERRE DE CAJA. El "Monto Odoo" anotado no se lee: la app lo saca de Odoo.
+  - GASTOS MENORES en R1:S30 (solo días anteriores al 22-12-2026): un gasto por fila desde la 5.
+  Efectivo que debe haber = inicial + efectivo del día − gastos menores.
 
 `resumir()` no toca Google: recibe las filas ya leídas, así se puede probar sin red.
 """
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -20,7 +27,16 @@ logger = get_logger(__name__)
 PRIMERA_FILA = 5
 ULTIMA_FILA = 1000
 RANGO_VENTAS = f"A{PRIMERA_FILA}:M{ULTIMA_FILA}"
-RANGO_CIERRE = "P7:P12"
+RANGO_CIERRE = "O1:S30"
+# comienzo del nombre de la fila (sin acentos, en minúsculas) → atributo de ResumenPlanilla
+_FILAS_CIERRE = {
+    "efectivo inicial": "efectivo_inicial",
+    "efectivo contado": "efectivo_contado",
+    "retiro caja": "retiro",
+    "cierre klap ferreteria": "cierre_klap_ferreteria",
+    "cierre klap frenos": "cierre_klap_frenos",
+    "recepcion de efectivo": "efectivo_recibido",
+}
 
 # Posición de cada bloque dentro de las filas leídas desde la columna A
 EMPRESAS = {"ferreteria": 0, "frenos": 7}            # A y H
@@ -88,15 +104,25 @@ class VentaPlanilla:
 
 
 @dataclass
+class Gasto:
+    """Un gasto menor (caja chica) pagado con efectivo de la caja."""
+    fila: int
+    detalle: str
+    monto: float
+
+
+@dataclass
 class ResumenPlanilla:
     hoja: str
     ferreteria: ResumenEmpresa = field(default_factory=ResumenEmpresa)
     frenos: ResumenEmpresa = field(default_factory=ResumenEmpresa)
-    # Cuadro CIERRE DE CAJA: None si la celda está vacía
+    # Cuadros de cierre: None si la celda está vacía
     efectivo_inicial: float | None = None
-    efectivo_contado: float | None = None
+    efectivo_contado: float | None = None         # lo que cuenta la caja
+    efectivo_recibido: float | None = None        # lo que cuenta Janina al recibirlo (con el inicial)
     cierre_klap_ferreteria: float | None = None
     cierre_klap_frenos: float | None = None
+    gastos: list = field(default_factory=list)      # [Gasto], caja chica
     # celdas con texto donde iba un monto ("F8", ...), contadas como 0
     avisos: list = field(default_factory=list)
     # cada venta con su fila y folio, para "Ver diferencias"
@@ -118,6 +144,15 @@ class ResumenPlanilla:
         return self.ferreteria.efectivo + self.frenos.efectivo
 
     @property
+    def total_gastos(self) -> float:
+        return sum(g.monto for g in self.gastos)
+
+    @property
+    def efectivo_esperado(self) -> float:
+        """El efectivo que debe haber al cerrar: inicial + efectivo del día − gastos menores."""
+        return (self.efectivo_inicial or 0) + self.efectivo - self.total_gastos
+
+    @property
     def transferencia(self) -> float:
         return self.ferreteria.transferencia + self.frenos.transferencia
 
@@ -126,7 +161,7 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
     """Suma las ventas de la pestaña del día.
 
     `filas`: valores de A5:M1000 (lista de filas, cada una lista de celdas; pueden
-    venir cortas). `cierre`: valores de P7:P12 (una celda por fila).
+    venir cortas). `cierre`: valores de O1:S30.
 
     Una venta es una fila con Monto total distinto de 0 (las anuladas quedan en 0).
     Una venta con Klap es una fila con monto en la columna Klap.
@@ -171,18 +206,51 @@ def resumir(hoja: str, filas: list, cierre: list | None = None) -> ResumenPlanil
             elif documento.startswith("B"):
                 emp.boletas += 1
 
-    valores = [(c[0] if c else "") for c in (cierre or [])] + [""] * 6
-    # P7, P8, P10 y P12 → posiciones 0, 1, 3 y 5 de P7:P12
-    for atributo, pos, celda in (("efectivo_inicial", 0, "P7"), ("efectivo_contado", 1, "P8"),
-                                 ("cierre_klap_ferreteria", 3, "P10"), ("cierre_klap_frenos", 5, "P12")):
-        if valores[pos] in ("", None):
-            continue
-        valor = _numero(valores[pos])
-        if valor is None:
-            resumen.avisos.append(celda)
-        else:
-            setattr(resumen, atributo, valor)
+    _leer_cierre(resumen, cierre or [])
     return resumen
+
+
+def _leer_cierre(resumen: ResumenPlanilla, filas: list) -> None:
+    """Los montos anotados a mano en O1:S30, buscados por el nombre de su fila."""
+    def nombre(celda):
+        texto = unicodedata.normalize("NFKD", str(celda or "")).encode("ascii", "ignore").decode()
+        return " ".join(texto.lower().split())
+
+    filas = [(list(f) + [""] * 5)[:5] for f in filas]
+    leidos = set()
+
+    def leer(celda, donde):
+        """El monto, o None si está vacía o no es un número (con aviso)."""
+        if celda in ("", None):
+            return None
+        valor = _numero(celda)
+        if valor is None:
+            resumen.avisos.append(donde)
+        return valor
+
+    con_gastos = bool(filas) and nombre(filas[0][3]) == "gastos menores"
+    for i, fila in enumerate(filas):
+        numero = i + 1
+        for col, letra in ((0, "P"), (3, "S")):
+            if col == 3 and con_gastos:
+                continue
+            etiqueta = nombre(fila[col])
+            atributo = next((a for n, a in _FILAS_CIERRE.items() if etiqueta.startswith(n)), None)
+            if atributo is None or atributo in leidos:
+                continue
+            leidos.add(atributo)
+            valor = leer(fila[col + 1], f"{letra}{numero}")
+            if valor is None:
+                continue
+            if atributo == "retiro":
+                if valor:
+                    resumen.gastos.append(Gasto(numero, "Retiro de caja", valor))
+            else:
+                setattr(resumen, atributo, valor)
+        if con_gastos and numero >= PRIMERA_FILA:
+            valor = leer(fila[4], f"S{numero}")
+            if valor:
+                resumen.gastos.append(Gasto(numero, str(fila[3] or "").strip(), valor))
 
 
 def leer_dia(fecha: date) -> ResumenPlanilla:
@@ -222,11 +290,11 @@ def leer_mes(anio: int, mes: int) -> dict:
         return {}
     rangos = []
     for d in dias:
-        rangos += [f"'{nombre_hoja(d)}'!{RANGO_VENTAS}", f"'{nombre_hoja(d)}'!{RANGO_CIERRE}"]
+        rangos += [f"'{nombre_hoja(d)}'!{rango}" for rango in (RANGO_VENTAS, RANGO_CIERRE)]
     respuesta = google_sheet._reintentar_si_se_corta(
         lambda: libro.values_batch_get(rangos, params={"valueRenderOption": "UNFORMATTED_VALUE"}))
     bloques = [r.get("values", []) for r in respuesta.get("valueRanges", [])]
     resultado = {}
     for i, d in enumerate(dias):
-        resultado[d] = resumir(nombre_hoja(d), bloques[2 * i], bloques[2 * i + 1])
+        resultado[d] = resumir(nombre_hoja(d), *bloques[2 * i:2 * i + 2])
     return resultado

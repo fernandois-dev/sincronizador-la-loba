@@ -31,7 +31,7 @@ def test_resumen_de_la_planilla():
         [],
         _fila(frenos=["S102", 2500, "", "", "dos mil", "B"]),     # texto que no es número
     ]
-    res = resumir("10-12-26", filas, [[20000], [50000], [], [13000], [], [6000]])   # P7:P12
+    res = resumir("10-12-26", filas, _cierre(20000, 50000, 13000, 6000))
 
     fer, fre = res.ferreteria, res.frenos
     assert (fer.total, fer.ventas, fer.klap, fer.ventas_klap) == (57200, 4, 13000, 2)
@@ -43,6 +43,22 @@ def test_resumen_de_la_planilla():
     assert (res.efectivo_inicial, res.efectivo_contado, res.cierre_klap_ferreteria, res.cierre_klap_frenos) == (
         20000, 50000, 13000, 6000)
     assert res.avisos == ["L11"]
+
+
+def _cierre(inicial="", contado="", klap_fer="", klap_fre="", retiro="", recibido="", odoo=""):
+    """O1:S12 de la planilla desde el 22-12-2026."""
+    return [["CIERRE DE CAJA", 46378, "", "INGRESO SISTEMA"],
+            ["Resumen Planilla", "", "", "Cierre Klap Ferretería", klap_fer],
+            ["Efectivo", 1, "", "Diferencia Klap Ferretería", 7],
+            ["Transferencia", 2, "", "Cierre Klap Frenos", klap_fre],
+            ["Klap Ferretería", 3, "", "Diferencia Klap Frenos", 7],
+            ["Klap Frenos", 4, "", "Recepcion de efectivo", recibido],
+            ["Total del día", 482500, "", "Diferencia Total", 7],
+            ["Cuadratura Efectivo"],
+            ["Efectivo inicial (apertura)", inicial, "", "Monto Odoo", odoo],
+            ["Efectivo contado", contado, "", "Diferencia Odoo", 7],
+            ["Retiro Caja (Gasto menor)", retiro],
+            ["Diferencia efectivo", 7]]
 
 
 def test_resumen_sin_cierre_anotado():
@@ -91,7 +107,7 @@ def test_pantalla_cuadre_de_caja(errores_log, monkeypatch):
     res = planilla.resumir("10-12-26", [
         _fila(["S001", 15000, 0, 10000, 5000, "B"], ["S101", 6000, "", 6000, "", "B"]),
         _fila(["S002", 30000, 30000, "", "", "F"]),
-    ], [[], [5000], [], [10000], [], []])
+    ], _cierre("", 5000, 10000))
     monkeypatch.setattr(planilla, "leer_dia", lambda fecha: res)
     monkeypatch.setattr(OdooService, "get_caja_dia", staticmethod(lambda fecha: _odoo(45000, 2)))
 
@@ -579,7 +595,7 @@ def test_pantalla_con_desglose_de_odoo(errores_log, monkeypatch):
     res = planilla.resumir("19-12-26", [
         _fila(["1", 10000, "", 10000, "", "B"], ["101", 6000, "", 6000, "", "B"]),
         _fila(["2", 5000, "", "", 5000, "B"]),
-    ], [[3000], [25000], [], [], [], []])             # inicial $3.000, contado $25.000
+    ], _cierre(3000, 25000))             # inicial $3.000, contado $25.000
     odoo = resumir([{"id": 1, "monto": 10000, "usuario": "Ventas Ferreteria"},
                     {"id": 2, "monto": 4000, "usuario": "Ventas Ferreteria"},
                     {"id": 3, "monto": 6000, "usuario": "Venta Frenos"},
@@ -690,12 +706,12 @@ def test_caja_por_rango_en_odoo(monkeypatch):
 
 
 # ───────────────────────────── regla de día cuadrado
-def _res_dia(total=10000, efectivo=4000, klap_fer=6000, inicial=20000, contado=24000):
+def _res_dia(total=10000, efectivo=4000, klap_fer=6000, inicial=20000, contado=24000, recibido=""):
     from modules.caja import planilla
     return planilla.resumir("19-12-26", [
         _fila(["1", efectivo, "", "", efectivo, "B"]),
         _fila(["2", klap_fer, "", klap_fer, "", "B"]),
-    ], [[inicial], [contado], [], [], [], []])
+    ], _cierre(inicial, contado, recibido=recibido))
 
 
 def _odoo_dia(efectivo=4000, tarjeta_fer=6000):
@@ -761,7 +777,7 @@ def test_pantalla_resumen_mensual(errores_log, monkeypatch):
                 break
         texto = " | ".join(_textos(pagina, []))
         for esperado in ("Lun", "Dom", "10 K", "Vendido (planilla)", "Días cuadrados", "Cuadrado",
-                         "T: planilla vs Odoo · E: efectivo contado"):
+                         "T: planilla vs Odoo · E: efectivo contado · R: efectivo recibido"):
             assert esperado in texto, (esperado, texto)
         if hoy.day >= 2:
             assert "−4 K" in texto and "1 de 2" in texto
@@ -787,3 +803,83 @@ def test_pantalla_resumen_mensual(errores_log, monkeypatch):
         assert problemas_en_controles(app.page) == []
 
     asyncio.run(prueba())
+
+
+def test_cierre_con_retiro_y_recepcion():
+    """Formato desde el 22-12-2026: retiro de caja y el efectivo que cuenta Janina."""
+    from modules.caja import estado_dia as ed
+    from modules.caja.planilla import resumir
+
+    filas = [_fila(["1", 4000, "", "", 4000, "B"])]
+    res = resumir("22-12-26", filas, _cierre(20000, 21500, 0, 0, "$2.500", 21000, 4000))
+    assert (res.total_gastos, res.efectivo_esperado, res.efectivo_recibido) == (2500, 21500, 21000)
+    assert (res.cierre_klap_ferreteria, res.cierre_klap_frenos, res.avisos) == (0, 0, [])
+    assert res.efectivo == 4000 and res.total == 4000                 # el retiro no toca las ventas
+    assert [(c.clave, c.diferencia) for c in ed.evaluar(res, None, 0).controles] == [
+        ("T", None), ("E", 0), ("R", -500)]                           # faltan $500 entre la caja y Janina
+    # sin conteo de la caja, lo recibido se compara con lo que debe haber
+    res = resumir("x", filas, _cierre(20000, "", recibido=24000))
+    assert [(c.clave, c.diferencia) for c in ed.evaluar(res, None, 0).controles] == [
+        ("T", None), ("E", None), ("R", 0)]
+    assert resumir("x", filas, _cierre(20000, "mil")).avisos == ["P10"]
+
+
+def test_cierre_formato_anterior():
+    """El 21-12-2026: cierres Klap en O:P, y retiro y ajuste anotados debajo a mano."""
+    from modules.caja import estado_dia as ed
+    from modules.caja.planilla import resumir
+
+    antes = [["CIERRE DE CAJA", 46377, "", "GASTOS MENORES"], ["Total del día", 1362570, "", "Total gastos del día", 1500],
+             ["Efectivo", 789070, "", "Caja chica"], ["Transferencia", 8700, "", "Detalle", "Monto"],
+             ["Klap Ferretería", 467200, "", "Bolsas", 1500], ["Klap Frenos", 97600],
+             ["Efectivo inicial (apertura)", 116000], ["Efectivo contado", 900450], ["Diferencia efectivo", -4620],
+             ["Cierre Klap Ferretería", 467200], ["Diferencia Klap Ferretería", 0], ["Cierre Klap Frenos", 97600],
+             ["Diferencia Klap Frenos", 0], ["RETIRO CAJA", 5600, "", "PAGO TRANSP. CARBONES"], ["AJUSTE FINAL", 980]]
+    filas = [_fila(["1", 789070, "", "", 789070, "B"])]
+    res = resumir("21-12-26", filas, antes)
+    assert (res.efectivo_inicial, res.efectivo_contado, res.cierre_klap_ferreteria, res.cierre_klap_frenos) == (
+        116000, 900450, 467200, 97600)
+    assert [(g.detalle, g.monto) for g in res.gastos] == [("Bolsas", 1500), ("Retiro de caja", 5600)]
+    antes[4] = ["Klap Ferretería", 467200]                            # como está de verdad: solo el retiro
+    res = resumir("21-12-26", filas, antes)
+    assert ed.evaluar(res, None, 0).controles[1].diferencia == 980    # igual al "AJUSTE FINAL"
+    assert res.efectivo_recibido is None and res.avisos == []
+
+
+def test_detalle_muestra_gastos_y_recibido():
+    from modules.caja.planilla import resumir
+    from modules.servidor.pages.cuadre_caja_page import CuadreCajaPage
+
+    res = resumir("22-12-26", [_fila(["1", 4000, "", "", 4000, "B"])],
+                  _cierre(20000, 22500, retiro=1500, recibido=22000))
+    pagina = CuadreCajaPage.__new__(CuadreCajaPage)
+    pagina.alternar_detalle = None
+    vistos = " | ".join(t for c in pagina.construir(res, Exception("sin red")) for t in _textos(c, []))
+    for esperado in ("gastos: -$1.500", "Gastos menores (caja chica)", "Retiro de caja $1.500", "contado: $22.500",
+                     "Efectivo recibido (Janina)", "debe haber $22.500 (dif. -$500) · la caja contó $22.500 (dif. -$500)"):
+        assert esperado in vistos, (esperado, vistos)
+
+
+def test_cierre_formato_31_12_2026():
+    """Resumen ordenado por Klap y efectivo (datos del 28-12-2026): mismos nombres de fila, otras posiciones."""
+    from modules.caja import estado_dia as ed
+    from modules.caja.planilla import resumir
+
+    cierre = [["CIERRE DE CAJA", 46384, "", "INGRESO SISTEMA"], ["Resumen Planilla"], ["Total Transferencia", 0],
+              ["Klap Ferretería", 267250, "", "Cierre Klap Ferretería", 306400],
+              ["", "", "", "Diferencia Klap Ferretería", 39150],
+              ["Klap Frenos", 104250, "", "Cierre Klap Frenos", 131750], ["", "", "", "Diferencia Klap Frenos", 27500],
+              ["Klap Total", 371500, "", "Total Klap", 438150], ["", "", "", "Diferencia Klap Total", 66650],
+              ["Efectivo inicial (apertura)", 115000, "", "Efectivo contado por Cajero", 522250],
+              ["Retiro Caja (Gasto menor)", 4500, "", "Diferencia entre conteos", -9950],
+              ["Efectivo en Ventas", 472240], ["Total Efectivo", 582740, "", "Recepcion de efectivo", 512300],
+              ["", "", "", "Diferencia Efectivo", -70440], ["", "", "", "Diferencia General", -3790],
+              ["", "", "", "Monto Odoo", ""], ["", "", "", "Diferencia Odoo", ""],
+              ["Total Ventas del día", 843740, "", "Total del día (menos apertura)", 839950], [],
+              ["Amarillo: se anota a mano · Verde: cuadra · Rojo: no cuadra · Negativo: falta plata"]]
+    res = resumir("28-12-26", [_fila(["1", 472240, "", "", 472240, "B"])], cierre)
+    assert (res.efectivo_inicial, res.efectivo_contado, res.efectivo_recibido, res.total_gastos) == (
+        115000, 522250, 512300, 4500)
+    assert (res.cierre_klap_ferreteria, res.cierre_klap_frenos, res.efectivo_esperado, res.avisos) == (
+        306400, 131750, 582740, [])
+    assert ed.evaluar(res, None, 0).controles[2].diferencia == -9950

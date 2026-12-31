@@ -93,6 +93,10 @@ def linea_detalle(etiqueta, monto, pie, color=None):
     ])
 
 
+def _dif(dif):
+    return f" (dif. {pesos(dif)})" if round(dif) else " ✓"
+
+
 def detalle_odoo(odoo):
     """El detalle de la caja de Odoo, en el mismo orden que el de la planilla."""
     lineas = [
@@ -297,8 +301,18 @@ class CuadreCajaPage(PaginaFija, ft.Column):
                 linea_detalle("Frenos", fre.total, ventas(fre.ventas)),
                 linea_detalle("Efectivo", res.efectivo,
                               ("" if res.efectivo_inicial is None else f"inicial: {pesos(res.efectivo_inicial)} · ")
-                              + _contra_cierre(res.efectivo + (res.efectivo_inicial or 0), res.efectivo_contado,
-                                               "contado")),
+                              + ("" if not res.gastos else f"gastos: -{pesos(res.total_gastos)} · ")
+                              + _contra_cierre(res.efectivo_esperado, res.efectivo_contado, "contado")),
+                *([linea_detalle("Gastos menores (caja chica)", res.total_gastos,
+                                 " · ".join(f"{g.detalle or 'sin detalle'} {pesos(g.monto)}" for g in res.gastos))]
+                  if res.gastos else []),
+                *([linea_detalle("Efectivo recibido (Janina)", res.efectivo_recibido,
+                                 "debe haber " + pesos(res.efectivo_esperado) + _dif(
+                                     res.efectivo_recibido - res.efectivo_esperado)
+                                 + ("" if res.efectivo_contado is None else
+                                    f" · la caja contó {pesos(res.efectivo_contado)}"
+                                    + _dif(res.efectivo_recibido - res.efectivo_contado)))]
+                  if res.efectivo_recibido is not None else []),
                 linea_detalle("Transferencia", res.transferencia,
                               ventas(fer.ventas_transferencia + fre.ventas_transferencia)),
                 linea_detalle("Klap (total)", fer.klap + fre.klap, ventas(fer.ventas_klap + fre.ventas_klap)),
