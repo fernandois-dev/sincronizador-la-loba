@@ -4,7 +4,7 @@ import flet as ft
 
 from utilities.flet_compat import PaginaFija, abrir_dialogo, cerrar_dialogo, tarea_async
 from logger_config import get_logger
-from modules.servidor import registro_stock
+from modules.servidor import refs_repetidas, registro_stock
 from modules.servidor.models import Comparativa
 
 logger = get_logger(__name__)
@@ -33,10 +33,17 @@ class DlgConfirmacionSincronizacion(PaginaFija, ft.AlertDialog):
         self.detalle = detalle
 
         self.fields = fields
+        # Ninguna sincronización procesa filas con la REF repetida en su hoja: se avisan y quedan fuera.
+        filas_a_actualizar, repetidas = refs_repetidas.separar(filas_a_actualizar)
         self.filas_a_actualizar = filas_a_actualizar
+        if repetidas:
+            logger.warning("Se excluyen %d filas con la REF repetida en su hoja: %s", len(repetidas),
+                           sorted({f"{f.ref_interna} ({f.ref_repetida})" for f in repetidas}))
+        aviso_repetidas = refs_repetidas.texto_aviso(repetidas) if repetidas else None
 
         self.btn_cancelar = ft.TextButton("Cancelar", on_click=lambda e: self.close())
-        self.btn_sincronizar = ft.TextButton("Sincronizar", on_click=lambda e: self.sincronizar_precios(filas_a_actualizar))
+        self.btn_sincronizar = ft.TextButton("Sincronizar", on_click=lambda e: self.sincronizar_precios(filas_a_actualizar),
+                                             disabled=not filas_a_actualizar)
         self.btn_continuar = ft.TextButton("Continuar", on_click=lambda e: self.continuar_sincronizacion(), visible=False)
 
         self.rows = self.build_rows_sincronizacion()
@@ -65,6 +72,12 @@ class DlgConfirmacionSincronizacion(PaginaFija, ft.AlertDialog):
                         border_radius=6,
                         padding=8,
                     )] if aviso else []),
+                    *([ft.Container(
+                        content=ft.Text(aviso_repetidas, size=12, selectable=True),
+                        bgcolor=ft.Colors.with_opacity(0.2, ft.Colors.RED),
+                        border_radius=6,
+                        padding=8,
+                    )] if aviso_repetidas else []),
                     self.dlg_table,
                     self.log_content,
                     botones

@@ -25,6 +25,7 @@ from modules.servidor.hojas_hermanas import (CAMPOS_LOCALES, PropagadorHojas, mo
                                              valor_opcion)
 from modules.servidor.duplicados import valores_iguales
 from modules.servidor.models import OdooTarifa
+from modules.servidor.refs_repetidas import esta_repetida
 
 logger = get_logger(__name__)
 
@@ -85,7 +86,8 @@ async def sincronizar_con_consulta(pagina, filas, claves, etiqueta, fields, fn_a
         return
 
     cantidades = cantidad_proveedores([f.producto_id for f in filas])
-    compartidas = [f for f in filas if cantidades.get(f.producto_id, 0) > 1]
+    # Las de REF repetida no preguntan por la hoja: la confirmación las avisa y las deja fuera.
+    compartidas = [f for f in filas if cantidades.get(f.producto_id, 0) > 1 and not esta_repetida(f)]
     ids_compartidas = {f.id for f in compartidas}
     simples = [f for f in filas if f.id not in ids_compartidas]
 

@@ -195,6 +195,7 @@ class DataManage():
                     cantidad_compra=DataManage._convert_to_numeric(item.get("CANT. COMP", 0)),
                     precio_mayor=DataManage._convert_to_numeric(item.get("PRECIO POR MAYOR", 0)),
                     uds_agrupamiento=DataManage._convert_to_numeric(item.get("N° DE UDS", 0)),
+                    ref_repetida=item.get("REF_REPETIDA", ""),
                 )
                 for item in data if item.get("PRODUCTO", "").strip() != "" and DataManage._convert_to_numeric(item.get("VENTA FLB", 0)) > 0
             ]
@@ -305,6 +306,7 @@ class DataManage():
                 precio_mayor=tb.precio_mayor or 0,
                 uds_agrupamiento=tb.uds_agrupamiento or 0,
                 tarifa_id=tarifa_fila.id if tarifa_fila else None,
+                ref_repetida=tb.ref_repetida,
                 odoo_codigo_proveedor=(tarifa_fila.product_code or "") if tarifa_fila else "",
             ))
 
