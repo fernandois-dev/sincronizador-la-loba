@@ -193,12 +193,14 @@ class GoogleService():
     @staticmethod
     def get_data(worksheet_name):
         sheet = _get_workbook("workbook_table_base").worksheet(worksheet_name)
-        range_data = [row for row in sheet.get("A3:AK", value_render_option=ValueRenderOption.unformatted) if any(row)]
+        # (número de fila en la hoja, celdas), sin las filas vacías
+        range_data = [(n, row) for n, row in enumerate(
+            sheet.get("A3:AK", value_render_option=ValueRenderOption.unformatted), start=3) if any(row)]
         if len(range_data) == 0:
             return []
-        headers = range_data[:1][0]
-        rows = range_data[1:len(range_data)]
-        dict_list = [{header: row[i] if i < len(row) else "" for i, header in enumerate(headers)} for row in rows]
+        headers = range_data[0][1]
+        dict_list = [{**{header: row[i] if i < len(row) else "" for i, header in enumerate(headers)}, "_FILA": n}
+                     for n, row in range_data[1:]]
         return dict_list
 
     # ── Búsqueda / edición de filas de producto en la tabla base ───────────────

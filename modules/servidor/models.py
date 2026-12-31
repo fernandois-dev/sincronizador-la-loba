@@ -142,6 +142,8 @@ class TablaBase(models.Model):
     cantidad_compra = CustomDecimalField(verbose_name="Cantidad Compra", null=True, blank=True, default=0, column_width=150)
     precio_mayor = CustomMoneyField(verbose_name="Precio Por Mayor", null=True, blank=True, default=0, column_width=150)
     uds_agrupamiento = CustomDecimalField(verbose_name="N° de Uds.", null=True, blank=True, default=0, column_width=120)
+    # Dónde está repetida la REF dentro de su hoja; "" si no lo está (modules/servidor/refs_repetidas.py)
+    ref_repetida = CustomCharField(max_length=255, verbose_name="REF repetida", blank=True, default="", hidden=True)
 
     def __str__(self):
         return f"{self.descripcion} ({self.id})"
@@ -184,6 +186,8 @@ class Comparativa(models.Model):
     # Línea de proveedor (product.supplierinfo) del proveedor de ESTA hoja; None si falta en Odoo
     tarifa_id = CustomIntegerField(verbose_name="ID Tarifa", null=True, blank=True, default=None, column_width=120)
     odoo_codigo_proveedor = CustomCharField(max_length=255, verbose_name="Cód. Proveedor O.", null=True, blank=True, default="", column_width=150)
+    # Dónde está repetida la REF dentro de su hoja; "" si no lo está (modules/servidor/refs_repetidas.py)
+    ref_repetida = CustomCharField(max_length=255, verbose_name="REF repetida", blank=True, default="", hidden=True)
 
     def __str__(self):
         return f"{self.producto}"

@@ -15,6 +15,7 @@ from logger_config import get_logger
 logger = get_logger(__name__)
 from django.db import transaction
 from django.db.models import Q
+from modules.servidor import refs_repetidas
 from modules.servidor.data_manage import DataManage
 from modules.servidor.google_sheet import GoogleService
 from modules.servidor.models import HojasSeleccionadas, ResumenCompraProducto, ResumenVentaProducto, TablaBase, Comparativa, MovimientoProductoMes
@@ -40,6 +41,7 @@ class TablaBaseManager:
                 proveedor = GoogleService.get_proveedor(hoja)
                 hoja_nueva = TablaBaseManager.agregar_hoja_seleccionada({"hoja": hoja, "proveedor_id": proveedor["id"]})
                 data = [{**item, "HOJA_SELECCIONADA": hoja_nueva} for item in GoogleService.get_data(hoja)]
+                refs_repetidas.marcar(data, hoja)
                 if proveedor["id"]:
                     data = [{**item, "PROVEEDOR_ID": proveedor["id"]} for item in data]
                 logger.debug("Hoja '%s': %d filas obtenidas.", hoja, len(data))
@@ -90,6 +92,12 @@ class TablaBaseManager:
             pendientes.refrescar(page)
             if loading_widget:
                 loading_widget.hide()
+            repetidas = await asyncio.to_thread(lambda: list(TablaBase.objects.exclude(ref_repetida="")))
+            if repetidas:
+                logger.warning("REF repetidas en la misma hoja: %s",
+                               sorted({f"{f.ref_interna} ({f.ref_repetida})" for f in repetidas}))
+                abrir_unico(page, ft.SnackBar(ft.Text(refs_repetidas.texto_aviso(repetidas)), duration=15000,
+                                              bgcolor=ft.Colors.ERROR))
             return True
 
         except Exception as e:

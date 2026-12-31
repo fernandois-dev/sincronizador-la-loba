@@ -47,7 +47,7 @@ class SincronizaNuevosProductosPage(GenericPage):
                 "tb_max": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.tb_max > 0 else {"bgcolor": ft.Colors.ERROR_CONTAINER},
                 "tb_precio_compra": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.tb_precio_compra > 0 else {"bgcolor": ft.Colors.ERROR_CONTAINER},
                 "tb_precio": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.tb_precio > 0 else {"bgcolor": ft.Colors.ERROR_CONTAINER},
-                "ref_interna": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.ref_interna != "" else {"bgcolor": ft.Colors.ERROR_CONTAINER},
+                "ref_interna": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.ref_interna != "" and not obj.ref_repetida else {"bgcolor": ft.Colors.ERROR_CONTAINER},
                 "tb_barcode": lambda obj: {"bgcolor": ft.Colors.TRANSPARENT} if obj.tb_barcode != "" else {"bgcolor": ft.Colors.ERROR_CONTAINER},
             }
         )

@@ -30,6 +30,7 @@ from logger_config import get_logger
 from modules.servidor.google_sheet import GoogleService
 from modules.servidor.models import Comparativa, OdooProducto, OdooProveedor, OdooRuta, OdooTarifa, TablaBase
 from modules.servidor.odoo import OdooService, normalize_barcode
+from modules.servidor.refs_repetidas import esta_repetida
 
 logger = get_logger(__name__)
 
@@ -200,7 +201,9 @@ class DuplicadosManager:
         conflictos, limpias = [], []
         for fila in filas:
             producto = por_barcode.get(normalize_barcode(fila.tb_barcode))
-            if producto and es_conflicto(fila, producto):
+            # Con la REF repetida en su hoja no se ofrece vincular ni unificar (pisaría a la otra fila):
+            # pasa a la confirmación, que la avisa y no la sincroniza.
+            if producto and not esta_repetida(fila) and es_conflicto(fila, producto):
                 conflictos.append(ConflictoDuplicado(fila=fila, existente=producto))
             else:
                 limpias.append(fila)
